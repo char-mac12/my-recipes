@@ -64,3 +64,14 @@ body.login{background:linear-gradient(135deg,#ffd48a,#ff9a76,#e8668a);background
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important}canvas{transition-duration:.1s}}
 .wheelbox{overflow-x:clip}
+nav button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0;font-size:.75rem;background:none}
+nav button.on{font-weight:400;background:#a8432a1a}
+nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+html{scrollbar-gutter:stable}
+.logged{background:#5b7553;border-color:#5b7553;color:#fff}
+.shot{width:100%;height:180px;object-fit:cover;border-radius:10px;margin-bottom:8px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+.stat{border-radius:16px;padding:16px;color:#fff;background:#a8432a}.stat:nth-child(3n+2){background:#5b7553}.stat:nth-child(3n){background:#7a4e6d}
+.stat small{display:block}.stat strong{font-size:1.4rem;line-height:1.2;display:block}
+.collage{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:6px}
+.collage img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px}

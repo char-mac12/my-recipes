@@ -61,7 +61,8 @@ function minutes(t) {
   const h = /(\d+)\s*h/i.exec(t || ""), m = /(\d+)\s*m/i.exec(t || "");
   return h || m ? (h ? h[1] * 60 : 0) + (m ? +m[1] : 0) : Infinity;
 }
-const inCategory = (r, cat) => cat === "all" || (cat === "fav" ? r.favourite : r.category_ids.includes(cat));
+const tried = r => log.some(x => x.recipe_id === r.id);
+const inCategory = (r, cat) => cat === "all" || (cat === "fav" ? r.favourite : cat === "try" ? !tried(r) : r.category_ids.includes(cat));
 
 async function toggleFavourite(r) {
   ok(await db.from("recipes").update({ favourite: !r.favourite }).eq("id", r.id));
@@ -69,7 +70,7 @@ async function toggleFavourite(r) {
 }
 
 function chips(current, pick) {
-  return el("div", { className: "chips" }, ...[["all", "All"], ["fav", "♥ Favourites"], ...categories.map(c => [c.id, c.name])]
+  return el("div", { className: "chips" }, ...[["all", "All"], ["fav", "♥ Favourites"], ["try", "Want to try"], ...categories.map(c => [c.id, c.name])]
     .map(([id, name]) => btn(name, () => pick(id), "chip" + (current === id ? " on" : ""))));
 }
 
@@ -138,27 +139,33 @@ function logForm(entry, done) {
     return b;
   }));
   drawStars();
+  const file = el("input", { type: "file", accept: "image/*" });
   const save = el("button", { className: "primary" }, "Save");
-  const d = modal(el("h2", {}, entry.title),
+  const d = modal(el("small", {}, entry.id ? "Edit diary entry" : "New diary entry"), el("h2", {}, entry.title),
     el("form", { onsubmit: async e => {
       e.preventDefault();
       save.disabled = true;
       const row = { cooked_on: date.value, rating: rating || null, note: note.value.trim() };
       try {
+        if (file.files[0]) row.photo = await uploadPhoto(file.files[0]);
         ok(await (entry.id ? db.from("cook_log").update(row).eq("id", entry.id)
           : db.from("cook_log").insert({ ...row, recipe_id: entry.recipe_id, title: entry.title })));
         await load(); d.close(); say("Saved to your diary"); done();
       } catch (err) { say(err.message); save.disabled = false; d.close(); }
     } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "Note (optional)", note),
+      el("label", {}, entry.photo ? "Replace your photo" : "Your photo (optional)", file),
       el("div", { className: "row" }, save, btn("Cancel", () => d.close()))));
 }
 
 function diary() {
   page("diary", el("h1", {}, "Cooking diary"),
+    log.length > 0 && btn("✨ Your year in food", () => wrapped(), "primary"),
     !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
     el("div", { className: "entries" }, ...log.map(x => {
       const r = recipes.find(r => r.id === x.recipe_id);
+      const image = x.photo || r?.image;
       return el("article", { className: "entry" },
+        image && el("img", { className: "shot", src: image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }),
         el("small", {}, niceDate(x.cooked_on)), el("h3", {}, x.title),
         x.rating && el("div", { className: "rating", ariaLabel: `${x.rating} out of 5` }, stars(x.rating)),
         x.note && el("p", { className: "pre" }, x.note),
@@ -169,6 +176,71 @@ function diary() {
             await load(); diary();
           })));
     })));
+}
+
+const shareLink = r => `${location.origin}${location.pathname}?r=${r.share_id}`;
+function shareMenu(r) {
+  const setShare = async id => {
+    ok(await db.from("recipes").update({ share_id: id }).eq("id", r.id));
+    r.share_id = id; d.close(); shareMenu(r);
+  };
+  // sending is its own tap, because iPhones only open the share sheet straight from a tap
+  const send = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: r.title, url: shareLink(r) });
+      else { await navigator.clipboard.writeText(shareLink(r)); d.close(); say("Link copied"); }
+    } catch (e) { if (e.name !== "AbortError") { d.close(); say("Couldn't share that"); } }
+  };
+  const d = modal(el("h2", {}, "Share recipe"),
+    el("p", {}, r.share_id ? "Anyone with this link can see the recipe (not your notes or diary)."
+      : "Create a link that opens this recipe without signing in. Your notes and diary stay private."),
+    r.share_id && el("input", { readOnly: true, value: shareLink(r), ariaLabel: "Share link", onfocus: e => e.target.select() }),
+    el("div", { className: "row" },
+      r.share_id ? btn("Send link", send, "primary") : btn("Create link", () => setShare(crypto.randomUUID()), "primary"),
+      btn("Send as text", () => share(r)),
+      r.share_id && btn("Stop sharing", () => setShare(null)),
+      btn("Close", () => d.close())));
+}
+
+async function sharedView(id) {
+  const { data, error } = await db.rpc("shared_recipe", { link: id });
+  const r = data?.[0];
+  page("login");
+  document.body.classList.remove("login");
+  if (error || !r) return app.replaceChildren(el("h2", {}, "This recipe isn't available"), el("p", {}, "The link may have been turned off."));
+  document.title = r.title;
+  const facts = [["Prep", r.prep_time], ["Cook", r.cook_time], ["Total", r.total_time], ["Serves", r.servings]].filter(f => f[1]);
+  app.replaceChildren(...[el("h1", {}, r.title), r.image && picture(r, "hero"),
+    el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
+    el("div", { className: "columns" },
+      el("section", {}, el("h3", {}, "Ingredients"), tickList("ul", r.ingredients)),
+      el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
+    /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page"))
+  ].filter(Boolean));
+}
+
+// year in food
+function wrapped(year) {
+  const years = [...new Set(log.map(x => x.cooked_on.slice(0, 4)))].sort().reverse();
+  year ||= years[0];
+  const entries = log.filter(x => x.cooked_on.startsWith(year));
+  const top = keys => Object.entries(keys.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {})).sort((a, b) => b[1] - a[1])[0];
+  const [dish, times] = top(entries.map(x => x.title));
+  const month = top(entries.map(x => x.cooked_on.slice(5, 7)))[0];
+  const best = entries.filter(x => x.rating).sort((a, b) => b.rating - a.rating)[0];
+  const saved = recipes.filter(r => new Date(r.created_at).getFullYear() === +year).length;
+  const photos = entries.map(x => x.photo || recipes.find(r => r.id === x.recipe_id)?.image).filter(Boolean);
+  const stat = (label, value) => el("div", { className: "stat" }, el("small", {}, label), el("strong", {}, value));
+  page("diary", btn("‹ Diary", diary), el("h1", {}, `Your ${year} in food ✨`),
+    years.length > 1 && el("div", { className: "chips" }, ...years.map(y => btn(y, () => wrapped(y), "chip" + (y === year ? " on" : "")))),
+    el("div", { className: "stats" },
+      stat("Times you cooked", entries.length),
+      stat("Different dishes", new Set(entries.map(x => x.title)).size),
+      stat("Your go-to", times > 1 ? `${dish} (${times}×)` : "No repeats yet"),
+      best && stat("Top rated", `${best.title} ${stars(best.rating)}`),
+      stat("Busiest month", new Date(2000, month - 1, 1).toLocaleDateString("en-GB", { month: "long" })),
+      stat("Recipes saved", saved)),
+    el("div", { className: "collage" }, ...[...new Set(photos)].map(src => el("img", { src, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }))));
 }
 
 const lines = t => (t || "").split("\n").map(x => x.trim()).filter(Boolean);
@@ -188,10 +260,13 @@ function view(r) {
   const names = categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name).join(" · ");
   const made = log.filter(x => x.recipe_id === r.id); // newest first
   page("home",
-    el("div", { className: "row" }, btn("‹ Back", home), heart, btn("Share", () => share(r)), btn("Edit", () => edit(r))),
+    el("div", { className: "row" }, btn("‹ Back", home), heart, btn("Share", () => shareMenu(r)), btn("Edit", () => edit(r))),
     el("h2", {}, r.title), el("p", {}, names), r.image && picture(r, "hero"),
     el("div", { className: "made" },
-      btn("✓ I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "primary"),
+      ...(made.some(x => x.cooked_on === today())
+        ? [btn("✓ Logged today · Edit", () => logForm(made.find(x => x.cooked_on === today()), () => view(r)), "logged"),
+           btn("+ Add another date", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)))]
+        : [btn("I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "primary")]),
       el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
@@ -284,8 +359,14 @@ function add() {
     el("p", {}, "or"), btn("Type it in myself", () => edit({})));
 }
 
+const spinOptions = { fresh: false, quick: false };
 function wheel(cat = "all") {
-  const pool = recipes.filter(r => inCategory(r, cat));
+  const cutoff = new Date(Date.now() - 14 * 864e5).toLocaleDateString("en-CA");
+  const pool = recipes.filter(r => inCategory(r, cat)
+    && !(spinOptions.fresh && log.some(x => x.recipe_id === r.id && x.cooked_on > cutoff))
+    && !(spinOptions.quick && minutes(r.total_time) > 30));
+  const option = (key, text) => el("label", { className: "check" },
+    el("input", { type: "checkbox", checked: spinOptions[key], onchange: e => { spinOptions[key] = e.target.checked; wheel(cat); } }), text);
   const canvas = el("canvas", { width: 680, height: 680 });
   // show up to 16 slices; every recipe in the category still has an equal chance
   let shown = [...pool].sort(() => Math.random() - 0.5).slice(0, 16), angle = 0;
@@ -322,8 +403,9 @@ function wheel(cat = "all") {
   }, "primary");
   spin.disabled = !pool.length;
   page("wheel", el("h1", {}, "What shall we cook?"), chips(cat, wheel),
+    el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")),
     el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
-    !pool.length && el("p", {}, "No recipes in this category yet."));
+    !pool.length && el("p", {}, "Nothing matches. Try another category or untick an option."));
   draw();
 }
 
@@ -352,10 +434,12 @@ function settings() {
     el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; login(); }));
 }
 
-nav.onclick = e => ({ home, add, wheel: () => wheel(), diary, settings })[e.target.dataset.go]?.();
+nav.onclick = e => ({ home, add, wheel: () => wheel(), diary, settings })[e.target.closest("button")?.dataset.go]?.();
 
 async function start() {
   say();
+  const shared = new URLSearchParams(location.search).get("r");
+  if (shared) return sharedView(shared);
   const { data } = await db.auth.getSession();
   if (!data.session) return login();
   await load(); home();
