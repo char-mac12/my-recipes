@@ -25,6 +25,42 @@ label.check{display:inline-flex;gap:6px;align-items:center;margin:4px 12px 4px 0
 #msg{position:sticky;top:8px;z-index:3;background:var(--ink);color:var(--bg);border-radius:10px;padding:10px 14px}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;background:var(--card);border-top:1px solid var(--line);padding:6px 6px calc(env(safe-area-inset-bottom) + 6px)}
 nav button{flex:1;max-width:160px;border:0}nav button.on{color:var(--accent);font-weight:700}
-.wheelbox{position:relative;max-width:340px;margin:16px auto}
+.wheelbox{position:relative;max-width:min(440px,52vh);margin:16px auto}
 .wheelbox:before{content:"▼";position:absolute;top:-16px;left:50%;transform:translateX(-50%);z-index:1;font-size:1.5rem}
 canvas{width:100%;display:block;transition:transform 4s cubic-bezier(.15,.8,.2,1)}
+.center{justify-content:center}
+.made{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0;color:var(--mute)}
+dialog{border:0;border-radius:18px;padding:0;width:min(420px,calc(100% - 32px));max-height:90dvh;background:var(--bg);color:var(--ink);box-shadow:0 20px 60px #0006}
+dialog>div{padding:20px}dialog h2{margin:4px 0 12px}dialog .hero{max-height:30dvh}
+dialog::backdrop{background:#0008}dialog[open]{animation:pop .25s ease-out}
+@keyframes pop{from{transform:scale(.85);opacity:0}}
+.stars button{border:0;background:none;font-size:2rem;padding:0 6px;color:#c77d12}
+.rating{color:#c77d12;font-size:1.2rem}
+.entries{display:grid;gap:12px}.entry{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.entry h3{margin:2px 0}.entry small{color:var(--mute)}
+body.login{background:linear-gradient(135deg,#ffd48a,#ff9a76,#e8668a);background-size:200% 200%;animation:shift 10s ease infinite alternate;min-height:100dvh;display:grid;align-items:center;padding-bottom:20px}
+.welcome{position:relative;background:var(--card);border-radius:24px;padding:24px;text-align:center;box-shadow:0 20px 50px #5a1e1455;width:100%;max-width:380px;margin:auto}
+.welcome .primary{width:100%;margin-top:8px}.welcome h1{margin:0}
+.pan{font-size:4rem;display:inline-block;animation:flip 2.4s ease-in-out infinite}
+.floaties{position:fixed;inset:0;overflow:hidden;pointer-events:none}
+.floaties span{position:absolute;font-size:2.4rem;animation:float 6s ease-in-out infinite alternate}
+.floaties span:nth-child(1){left:6%;top:6%}.floaties span:nth-child(2){right:8%;top:10%;animation-delay:-1s}
+.floaties span:nth-child(3){left:12%;bottom:8%;animation-delay:-2s}.floaties span:nth-child(4){right:10%;bottom:6%;animation-delay:-3s}
+.floaties span:nth-child(5){left:42%;top:3%;animation-delay:-4s}.floaties span:nth-child(6){left:48%;bottom:3%;animation-delay:-5s}
+.floaties span:nth-child(7){left:3%;top:48%;animation-delay:-2.5s}.floaties span:nth-child(8){right:3%;top:52%;animation-delay:-3.5s}
+@keyframes shift{to{background-position:100% 100%}}
+@keyframes float{to{transform:translateY(-22px) rotate(18deg)}}
+@keyframes flip{0%,70%,100%{transform:rotate(0)}80%{transform:rotate(-25deg) translateY(-10px)}90%{transform:rotate(10deg)}}
+@media(min-width:760px){
+  body{max-width:1040px;padding:80px 24px 40px}
+  body.login{padding:24px}
+  nav{top:0;bottom:auto;border-top:0;border-bottom:1px solid var(--line);padding:8px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+  .columns{display:grid;grid-template-columns:1fr 1.6fr;gap:40px;align-items:start}
+  .entries{grid-template-columns:1fr 1fr}
+  main>form{max-width:640px}main>select{width:auto}
+  .hero{max-height:420px}
+  #msg{top:70px}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}canvas{transition-duration:.1s}}
+.wheelbox{overflow-x:clip}

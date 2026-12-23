@@ -1,6 +1,6 @@
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById("app"), nav = document.getElementById("nav");
-let recipes = [], categories = [], wakeLock = null;
+let recipes = [], categories = [], log = [], wakeLock = null;
 const filter = { q: "", cat: "all", sort: "new" };
 
 function el(tag, props = {}, ...kids) {
@@ -18,6 +18,8 @@ function say(text) {
 }
 function page(tab, ...kids) {
   wakeLock?.release(); wakeLock = null;
+  document.querySelectorAll("dialog").forEach(d => d.remove());
+  document.body.classList.toggle("login", tab === "login");
   app.replaceChildren(...kids.filter(Boolean));
   nav.hidden = tab === "login";
   for (const b of nav.children) b.classList.toggle("on", b.dataset.go === tab);
@@ -30,17 +32,24 @@ async function load() {
     db.from("recipes").select("*").order("created_at", { ascending: false }).then(ok),
     db.from("categories").select("*").order("name").then(ok),
   ]);
+  const { data, error } = await db.from("cook_log").select("*").order("cooked_on", { ascending: false }).order("created_at", { ascending: false });
+  log = data || [];
+  if (error) say("Diary isn't set up yet: run supabase/diary.sql");
 }
 
 function login() {
   const email = el("input", { type: "email", placeholder: "Email", required: true, autocomplete: "username" });
   const password = el("input", { type: "password", placeholder: "Password", required: true, autocomplete: "current-password" });
-  page("login", el("h1", {}, "My Recipes"), el("form", {
-    onsubmit: async e => {
-      e.preventDefault();
-      const { error } = await db.auth.signInWithPassword({ email: email.value, password: password.value });
-      error ? say(error.message) : start();
-    } }, email, password, el("button", { className: "primary" }, "Sign in")));
+  page("login",
+    el("div", { className: "floaties", ariaHidden: "true" }, ...["🍕", "🥑", "🍰", "🌮", "🍜", "🍓", "🧄", "🥐"].map(f => el("span", {}, f))),
+    el("div", { className: "welcome" },
+      el("div", { className: "pan", ariaHidden: "true" }, "🍳"),
+      el("h1", {}, "My Recipes"), el("p", {}, "What's cooking?"),
+      el("form", { onsubmit: async e => {
+        e.preventDefault();
+        const { error } = await db.auth.signInWithPassword({ email: email.value, password: password.value });
+        error ? say(error.message) : start();
+      } }, email, password, el("button", { className: "primary" }, "Let's cook"))));
 }
 
 const picture = (r, cls) => r.image
@@ -105,6 +114,63 @@ async function share(r) {
   } catch (e) { if (e.name !== "AbortError") say("Couldn't share that"); }
 }
 
+function modal(...kids) {
+  const d = el("dialog", { onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } },
+    el("div", {}, ...kids));
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+
+const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+const niceDate = d => new Date(d + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+const stars = n => n ? "★".repeat(n) + "☆".repeat(5 - n) : "";
+
+// add a new diary entry, or edit an existing one
+function logForm(entry, done) {
+  let rating = entry.rating || 0;
+  const date = el("input", { type: "date", required: true, value: entry.cooked_on || today(), max: today() });
+  const note = el("textarea", { rows: 3, value: entry.note || "", placeholder: "e.g. needs more garlic" });
+  const picker = el("div", { className: "stars" });
+  const drawStars = () => picker.replaceChildren(...[1, 2, 3, 4, 5].map(n => {
+    const b = btn(n <= rating ? "★" : "☆", () => { rating = rating === n ? 0 : n; drawStars(); });
+    b.ariaLabel = `${n} stars`; b.ariaPressed = String(n <= rating);
+    return b;
+  }));
+  drawStars();
+  const save = el("button", { className: "primary" }, "Save");
+  const d = modal(el("h2", {}, entry.title),
+    el("form", { onsubmit: async e => {
+      e.preventDefault();
+      save.disabled = true;
+      const row = { cooked_on: date.value, rating: rating || null, note: note.value.trim() };
+      try {
+        ok(await (entry.id ? db.from("cook_log").update(row).eq("id", entry.id)
+          : db.from("cook_log").insert({ ...row, recipe_id: entry.recipe_id, title: entry.title })));
+        await load(); d.close(); say("Saved to your diary"); done();
+      } catch (err) { say(err.message); save.disabled = false; d.close(); }
+    } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "Note (optional)", note),
+      el("div", { className: "row" }, save, btn("Cancel", () => d.close()))));
+}
+
+function diary() {
+  page("diary", el("h1", {}, "Cooking diary"),
+    !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
+    el("div", { className: "entries" }, ...log.map(x => {
+      const r = recipes.find(r => r.id === x.recipe_id);
+      return el("article", { className: "entry" },
+        el("small", {}, niceDate(x.cooked_on)), el("h3", {}, x.title),
+        x.rating && el("div", { className: "rating", ariaLabel: `${x.rating} out of 5` }, stars(x.rating)),
+        x.note && el("p", { className: "pre" }, x.note),
+        el("div", { className: "row" }, r && btn("Recipe", () => view(r)), btn("Edit", () => logForm(x, diary)),
+          btn("Delete", async () => {
+            if (!confirm("Delete this diary entry?")) return;
+            ok(await db.from("cook_log").delete().eq("id", x.id));
+            await load(); diary();
+          })));
+    })));
+}
+
 const lines = t => (t || "").split("\n").map(x => x.trim()).filter(Boolean);
 const tickList = (tag, text) => el(tag, {}, ...lines(text).map(x => el("li", { onclick: e => e.currentTarget.classList.toggle("done") }, x)));
 
@@ -120,13 +186,18 @@ function view(r) {
     } catch { awake.checked = false; say("Your phone wouldn't keep the screen on"); }
   } });
   const names = categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name).join(" · ");
+  const made = log.filter(x => x.recipe_id === r.id); // newest first
   page("home",
     el("div", { className: "row" }, btn("‹ Back", home), heart, btn("Share", () => share(r)), btn("Edit", () => edit(r))),
     el("h2", {}, r.title), el("p", {}, names), r.image && picture(r, "hero"),
+    el("div", { className: "made" },
+      btn("✓ I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "primary"),
+      el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
-    el("h3", {}, "Ingredients"), tickList("ul", r.ingredients),
-    el("h3", {}, "Method"), tickList("ol", r.steps),
+    el("div", { className: "columns" },
+      el("section", {}, el("h3", {}, "Ingredients"), tickList("ul", r.ingredients)),
+      el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
     r.notes && el("h3", {}, "Notes"), el("p", { className: "pre" }, r.notes || ""),
     /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page")),
     btn("Delete recipe", async () => {
@@ -231,9 +302,8 @@ function wheel(cat = "all") {
       g.restore();
     }
   };
-  const result = el("div");
   const spin = btn("Spin", () => {
-    spin.disabled = true; result.replaceChildren();
+    spin.disabled = true;
     const winner = pool[Math.floor(Math.random() * pool.length)];
     if (!shown.includes(winner)) shown[Math.floor(Math.random() * shown.length)] = winner;
     draw();
@@ -242,18 +312,23 @@ function wheel(cat = "all") {
     canvas.style.transform = `rotate(${angle}deg)`;
     setTimeout(() => {
       spin.disabled = false;
-      result.replaceChildren(el("h2", {}, winner.title), btn("Open recipe", () => view(winner), "primary"));
+      if (!canvas.isConnected) return; // they left this screen
+      const d = modal(
+        el("p", {}, "🎉 Tonight you're making"), el("h2", {}, winner.title),
+        winner.image && picture(winner, "hero"),
+        el("div", { className: "row center" }, btn("Open recipe", () => view(winner), "primary"),
+          btn("Spin again", () => { d.close(); spin.click(); }), btn("Close", () => d.close())));
     }, 4100);
   }, "primary");
   spin.disabled = !pool.length;
   page("wheel", el("h1", {}, "What shall we cook?"), chips(cat, wheel),
-    el("div", { className: "wheelbox" }, canvas), el("div", { style: "text-align:center" }, spin, result),
+    el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
     !pool.length && el("p", {}, "No recipes in this category yet."));
   draw();
 }
 
 async function backup() {
-  const file = new File([JSON.stringify({ categories, recipes }, null, 2)], "my-recipes-backup.json", { type: "application/json" });
+  const file = new File([JSON.stringify({ categories, recipes, diary: log }, null, 2)], "my-recipes-backup.json", { type: "application/json" });
   if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
   el("a", { href: URL.createObjectURL(file), download: file.name }).click();
 }
@@ -274,10 +349,10 @@ function settings() {
       }))),
     btn("+ New category", async () => { if (await addCategory()) settings(); }, "primary"),
     el("h3", {}, "Your data"), btn("Download backup", backup),
-    el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; login(); }));
+    el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; login(); }));
 }
 
-nav.onclick = e => ({ home, add, wheel: () => wheel(), settings })[e.target.dataset.go]?.();
+nav.onclick = e => ({ home, add, wheel: () => wheel(), diary, settings })[e.target.dataset.go]?.();
 
 async function start() {
   say();
