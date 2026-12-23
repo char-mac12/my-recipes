@@ -75,3 +75,6 @@ html{scrollbar-gutter:stable}
 .stat small{display:block}.stat strong{font-size:1.4rem;line-height:1.2;display:block}
 .collage{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:6px}
 .collage img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px}
+details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:6px 0}
+summary{cursor:pointer;font-weight:600}details .check{display:flex;margin:8px 0}
+dialog .sticky{position:sticky;bottom:-20px;background:var(--bg);padding:10px 0;margin-bottom:-20px}

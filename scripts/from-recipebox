@@ -1,0 +1,72 @@
+// Run in the browser console on https://www.recipebox.com/users/recipes while logged in.
+// It only reads your recipes. Type stopScrape = true to stop early and download what it has.
+(async () => {
+  const LIMIT = Infinity; // 3 for trial run. Change to Infinity for everything.
+  window.stopScrape = false;
+  const cards = [...document.querySelectorAll(".card-recipe")].map(c => ({
+    url: c.querySelector('a[href*="/users/recipes/"]')?.href,
+    title: c.querySelector(".recipe-title")?.textContent.trim(),
+    favourite: !!c.querySelector(".btn-favorite i") && !c.querySelector(".btn-favorite i").classList.contains("far"),
+  })).filter(c => c.url);
+  console.log(`Found ${cards.length} recipes on this page`);
+
+  // turns leftover codes like &nbsp; back into normal characters
+  const clean = s => new DOMParser().parseFromString(String(s), "text/html").body.textContent.replace(/\u00a0/g, " ").replace(/ {2,}/g, " ").trim();
+  const text = e => e?.textContent.trim() || "";
+  const time = t => {
+    t = String(t || "").replace(/^PT/i, "");
+    const h = +(/(\d+)\s*h/i.exec(t)?.[1] || 0), m = +(/\d+/.exec(t.replace(/\d+\s*h/i, ""))?.[0] || 0);
+    return [h && `${h} hr`, m && `${m} min`].filter(Boolean).join(" ");
+  };
+  // turns a picture stored by RecipeBox into data, so it survives if your account closes
+  const embed = async url => {
+    try {
+      const img = await createImageBitmap(await (await fetch(url, { credentials: "omit" })).blob());
+      const s = Math.min(1, 1000 / Math.max(img.width, img.height));
+      const c = Object.assign(document.createElement("canvas"), { width: img.width * s, height: img.height * s });
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", 0.8);
+    } catch { return null; }
+  };
+
+  const recipes = [], failed = [];
+  for (const [i, card] of cards.slice(0, LIMIT).entries()) {
+    if (window.stopScrape) break;
+    try {
+      const res = await fetch(card.url);
+      if (!res.ok || res.url.includes("/login")) throw new Error("status " + res.status + " / logged out?");
+      const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      let data = {};
+      try { data = JSON.parse(doc.querySelector('script[type="application/ld+json"]').textContent.replace(/[\u0000-\u001f]+/g, " ")); } catch {}
+      const list = sel => [...doc.querySelectorAll(sel)].map(text);
+      const ingredients = list("#instructions-desktop ul li"), steps = list("#instructions-desktop ol li");
+      const ing = ingredients.length ? ingredients : data.recipeIngredient || [];
+      const method = steps.length ? steps : [data.recipeInstructions || []].flat().map(s => s.text || s);
+      if (!ing.length && !method.length) console.warn("No ingredients or method:", card.title);
+
+      let image = [data.image].flat()[0] || doc.querySelector('meta[property="og:image"]')?.content || "";
+      image = image.replace("https://my-recipe-box-app.s3.us-east-2.amazonaws.com/https://", "https://");
+      const photo = image.includes("my-recipe-box-app") ? await embed(image) : null;
+      const source = [...doc.querySelectorAll('.recipe-header a[target="_blank"]')]
+        .map(a => a.href).find(h => /^https?:/.test(h) && !/(get)?recipebox\.com/.test(h));
+      const notes = [data.description, ...[...doc.querySelectorAll(".recipe-header p:not([class])")]
+        .filter(p => !p.children.length).map(text)].filter(Boolean);
+      const prep = time(data.prepTime), cook = time(data.cookTime);
+      const total = /Total:\s*([^<\n]+)/i.exec(text(doc.querySelector("p.time")))?.[1];
+
+      recipes.push({
+        title: card.title || data.name, favourite: card.favourite, image, photo, source_url: source || "",
+        servings: String(data.recipeYield || ""), prep_time: prep, cook_time: cook, total_time: time(total),
+        ingredients: ing.map(clean).join("\n"), steps: method.map(clean).join("\n"), notes: [...new Set(notes.map(clean))].join("\n"),
+        categories: list(".recipe-header .badge").filter(Boolean), created_at: data.datePublished || null,
+      });
+      console.log(`${i + 1}/${Math.min(LIMIT, cards.length)} ${card.title}`);
+    } catch (e) { failed.push(card.url); console.warn("Failed:", card.title, e.message); }
+    await new Promise(done => setTimeout(done, 1000)); // be gentle with their server
+  }
+  console.log(`Done: ${recipes.length} saved, ${failed.length} failed`, failed);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ recipebox: recipes })], { type: "application/json" }));
+  a.download = "recipebox-export.json";
+  document.body.append(a); a.click(); a.remove();
+})();

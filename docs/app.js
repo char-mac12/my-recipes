@@ -1,7 +1,7 @@
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById("app"), nav = document.getElementById("nav");
 let recipes = [], categories = [], log = [], wakeLock = null;
-const filter = { q: "", cat: "all", sort: "new" };
+const filter = { q: "", cat: "all", sort: "new", picked: new Set() };
 
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -69,9 +69,50 @@ async function toggleFavourite(r) {
   r.favourite = !r.favourite;
 }
 
+// which heading a category sits under, worked out from its name
+const MEALS = ["breakfast", "quick breakfasts", "lunch", "dinner", "starter", "side dish", "salad side", "snack", "nosh", "dessert", "drinks", "cocktail", "cocktails", "dip", "sauce"];
+const GROUPS = ["Meals", "Dishes", "Cuisines", "Other"];
+function group(c) {
+  const n = c.name.toLowerCase();
+  return MEALS.includes(n) ? "Meals" : ["baking", "curry", "fruit salad"].includes(n) ? "Dishes" : n.endsWith("cuisine") ? "Cuisines" : "Other";
+}
+
+// collapsible groups of tick boxes; "chosen" is a Set of category ids
+function categoryBoxes(chosen, onchange = () => {}) {
+  return el("div", { className: "groups" }, ...GROUPS.map(name => {
+    const items = categories.filter(c => group(c) === name);
+    if (!items.length) return null;
+    const count = el("span"), update = () => { const n = items.filter(c => chosen.has(c.id)).length; count.textContent = n ? ` (${n})` : ""; };
+    update();
+    return el("details", { open: items.some(c => chosen.has(c.id)) }, el("summary", {}, name, count),
+      ...items.map(c => el("label", { className: "check" }, el("input", { type: "checkbox", checked: chosen.has(c.id),
+        onchange: e => { e.target.checked ? chosen.add(c.id) : chosen.delete(c.id); update(); onchange(); } }), c.name)));
+  }).filter(Boolean));
+}
+
+// ticks in the same group widen the results (Italian or Thai); different groups narrow them (Italian dinners)
+function matchesPicked(r) {
+  return GROUPS.every(g => {
+    const wanted = categories.filter(c => filter.picked.has(c.id) && group(c) === g);
+    return !wanted.length || wanted.some(c => r.category_ids.includes(c.id));
+  });
+}
+
 function chips(current, pick) {
-  return el("div", { className: "chips" }, ...[["all", "All"], ["fav", "♥ Favourites"], ["try", "Want to try"], ...categories.map(c => [c.id, c.name])]
-    .map(([id, name]) => btn(name, () => pick(id), "chip" + (current === id ? " on" : ""))));
+  const picked = categories.filter(c => filter.picked.has(c.id));
+  const open = () => {
+    const chosen = new Set(filter.picked);
+    const d = modal(el("h2", {}, "Categories"), categoryBoxes(chosen),
+      el("div", { className: "row sticky" },
+        btn("Show recipes", () => { filter.picked = chosen; d.close(); pick(current); }, "primary"),
+        btn("Clear", () => { filter.picked = new Set(); d.close(); pick(current); })));
+  };
+  return el("div", null,
+    el("div", { className: "row" }, ...[["all", "All"], ["fav", "♥ Favourites"], ["try", "Want to try"]]
+      .map(([id, name]) => btn(name, () => { if (id === "all") filter.picked.clear(); pick(id); }, "chip" + (current === id ? " on" : ""))),
+      btn(picked.length ? `Categories (${picked.length}) ▾` : "Categories ▾", open, "chip" + (picked.length ? " on" : ""))),
+    picked.length > 0 && el("div", { className: "row" }, ...picked.map(c =>
+      btn(c.name + " ✕", () => { filter.picked.delete(c.id); pick(current); }, "chip"))));
 }
 
 function home() {
@@ -85,7 +126,7 @@ function home() {
   };
   const draw = () => {
     const found = recipes
-      .filter(r => inCategory(r, filter.cat) && (r.title + " " + r.ingredients).toLowerCase().includes(filter.q.toLowerCase()))
+      .filter(r => inCategory(r, filter.cat) && matchesPicked(r) && (r.title + " " + r.ingredients).toLowerCase().includes(filter.q.toLowerCase()))
       .sort(sorts[filter.sort]);
     grid.replaceChildren(...found.map(r => el("div", { className: "card", onclick: () => view(r) },
       picture(r, "pic"),
@@ -308,8 +349,7 @@ function edit(r) {
     el("label", {}, label, inputs[key] = el(tag, { value: r[key] || "", ...props }));
   const chosen = new Set(r.category_ids || []);
   const boxes = el("div");
-  const drawBoxes = () => boxes.replaceChildren(...categories.map(c => el("label", { className: "check" },
-    el("input", { type: "checkbox", checked: chosen.has(c.id), onchange: e => e.target.checked ? chosen.add(c.id) : chosen.delete(c.id) }), c.name)));
+  const drawBoxes = () => boxes.replaceChildren(categoryBoxes(chosen));
   drawBoxes();
   const file = el("input", { type: "file", accept: "image/*" });
   const save = el("button", { className: "primary" }, "Save");
@@ -362,7 +402,7 @@ function add() {
 const spinOptions = { fresh: false, quick: false };
 function wheel(cat = "all") {
   const cutoff = new Date(Date.now() - 14 * 864e5).toLocaleDateString("en-CA");
-  const pool = recipes.filter(r => inCategory(r, cat)
+  const pool = recipes.filter(r => inCategory(r, cat) && matchesPicked(r)
     && !(spinOptions.fresh && log.some(x => x.recipe_id === r.id && x.cooked_on > cutoff))
     && !(spinOptions.quick && minutes(r.total_time) > 30));
   const option = (key, text) => el("label", { className: "check" },
@@ -411,8 +451,14 @@ function wheel(cat = "all") {
 
 async function backup() {
   const file = new File([JSON.stringify({ categories, recipes, diary: log }, null, 2)], "my-recipes-backup.json", { type: "application/json" });
-  if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
-  el("a", { href: URL.createObjectURL(file), download: file.name }).click();
+  // phones and tablets get the share sheet; computers get a normal download
+  if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+    try { return await navigator.share({ files: [file] }); }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = el("a", { href: URL.createObjectURL(file), download: file.name });
+  document.body.append(a); a.click(); a.remove();
+  say(`Saved ${recipes.length} recipes to your downloads as ${file.name}`);
 }
 
 function settings() {
