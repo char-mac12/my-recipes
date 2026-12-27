@@ -33,7 +33,26 @@ function page(tab, ...kids) {
   for (const b of nav.children) b.classList.toggle("on", b.dataset.go === tab);
   scrollTo(0, 0);
 }
-const ok = ({ data, error }) => { if (error) { say(error.message); throw error; } return data; };
+// turns technical errors into something readable; the original is kept in the console
+const ERRORS = [
+  [/failed to fetch|load failed|networkerror|failed to send a request/i, "Can't connect. Check your internet and try again."],
+  [/invalid login credentials/i, "That email or password isn't right."],
+  [/jwt|not authenticated|please sign in|row-level security/i, "You've been signed out. Refresh the page and sign in again."],
+  [/duplicate key.*categories/i, "You already have a category with that name."],
+  [/duplicate key/i, "That's already saved."],
+  [/column|schema cache|relation .* does not exist|could not find the/i, "The app's database needs an update. Run the latest SQL file in Supabase."],
+  [/could not be decoded|createimagebitmap/i, "That picture couldn't be opened. Try a JPG or PNG."],
+  [/payload too large|exceeded the maximum/i, "That picture is too big. Try a smaller one."],
+  [/no recipe found/i, "Couldn't find a recipe on that page. You can fill it in below."],
+  [/website refused|timed out|abort|too many redirects|non-2xx/i, "That website wouldn't let the app read it. You can fill the recipe in below."],
+  [/address isn't allowed|invalid url/i, "That doesn't look like a recipe web page. Check the link."],
+];
+function friendly(error) {
+  console.error(error);
+  const text = `${error?.message ?? error}`;
+  return ERRORS.find(([pattern]) => pattern.test(text))?.[1] || "Something went wrong. Please try again.";
+}
+const ok = ({ data, error }) => { if (error) { say(friendly(error)); throw error; } return data; };
 
 async function load() {
   [recipes, categories] = await Promise.all([
@@ -56,7 +75,7 @@ function login() {
       el("form", { onsubmit: async e => {
         e.preventDefault();
         const { error } = await db.auth.signInWithPassword({ email: email.value, password: password.value });
-        error ? say(error.message) : start();
+        error ? say(friendly(error)) : start();
       } }, email, password, el("button", { className: "primary" }, "Let's cook"))));
 }
 
@@ -115,9 +134,9 @@ function chips(current, pick) {
   const open = () => {
     const chosen = new Set(filter.picked);
     const d = modal(el("h2", {}, "Categories"), categoryBoxes(chosen),
-      el("div", { className: "row sticky" },
-        btn("Show recipes", () => { filter.picked = chosen; d.close(); pick(current); }, "primary"),
-        btn("Clear", () => { filter.picked = new Set(); d.close(); pick(current); })));
+      el("div", { className: "row actions sticky" },
+        btn("Clear", () => { filter.picked = new Set(); d.close(); pick(current); }, "left"),
+        btn("Show recipes", () => { filter.picked = chosen; d.close(); pick(current); }, "primary")));
   };
   return el("div", null,
     el("div", { className: "row" }, ...[["all", "All"], ["fav", "♥ Favourites"], ["try", "Want to try"]]
@@ -200,6 +219,7 @@ function logForm(entry, done) {
   drawStars();
   const file = el("input", { type: "file", accept: "image/*" });
   const save = el("button", { className: "primary" }, "Save");
+  const problem = el("p", { className: "problem", role: "alert" });
   const d = modal(el("small", {}, entry.id ? "Edit diary entry" : "New diary entry"), el("h2", {}, entry.title),
     el("form", { onsubmit: async e => {
       e.preventDefault();
@@ -210,31 +230,104 @@ function logForm(entry, done) {
         ok(await (entry.id ? db.from("cook_log").update(row).eq("id", entry.id)
           : db.from("cook_log").insert({ ...row, recipe_id: entry.recipe_id, title: entry.title })));
         await load(); d.close(); say("Saved to your diary"); done();
-      } catch (err) { say(err.message); save.disabled = false; d.close(); }
+      } catch (err) { problem.textContent = friendly(err); save.disabled = false; }
     } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "Note (optional)", note),
       el("label", {}, entry.photo ? "Replace your photo" : "Your photo (optional)", file),
-      el("div", { className: "row" }, save, btn("Cancel", () => d.close()))));
+      problem, el("div", { className: "row actions" }, btn("Cancel", () => d.close()), save)));
+}
+
+const iso = d => d.toLocaleDateString("en-CA");
+const diaryState = { mode: "list", month: null, day: null };
+// redraw without jumping back to the top
+const redrawDiary = () => { const y = scrollY; diary(); scrollTo(0, y); };
+
+function entryCard(x, showDate = true) {
+  const r = recipes.find(r => r.id === x.recipe_id);
+  const image = x.photo || r?.image;
+  return el("article", { className: "entry" },
+    image && el("img", { className: "shot", src: image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }),
+    showDate && el("small", {}, niceDate(x.cooked_on)), el("h3", {}, x.title),
+    x.rating && el("div", { className: "rating", ariaLabel: `${x.rating} out of 5` }, stars(x.rating)),
+    x.note && el("p", { className: "pre" }, x.note),
+    el("div", { className: "row" }, r && btn("Recipe", () => view(r)), btn("Edit", () => logForm(x, redrawDiary)),
+      btn("Delete", async () => {
+        if (!confirm("Delete this diary entry?")) return;
+        ok(await db.from("cook_log").delete().eq("id", x.id));
+        await load(); redrawDiary();
+      })));
+}
+
+// choose what you cooked, then fill in the usual diary box
+function pickRecipe(day) {
+  const results = el("div", { className: "picklist" });
+  const search = el("input", { type: "search", placeholder: "Search your recipes", ariaLabel: "Search your recipes", oninput: () => draw() });
+  const choose = (recipe_id, title) => { d.close(); logForm({ recipe_id, title, cooked_on: day }, redrawDiary); };
+  const draw = () => {
+    const q = search.value.trim().toLowerCase();
+    // with nothing typed, offer what you've cooked recently, then your favourites
+    const recent = log.map(x => recipes.find(r => r.id === x.recipe_id)).filter(Boolean);
+    const found = q ? recipes.filter(r => r.title.toLowerCase().includes(q))
+      : [...new Set([...recent, ...recipes.filter(r => r.favourite), ...recipes])];
+    results.replaceChildren(
+      ...found.slice(0, q ? 30 : 8).map(r => btn(r.title, () => choose(r.id, r.title))),
+      ...(q ? [btn(`+ Add “${search.value.trim()}” without a recipe`, () => choose(null, search.value.trim()), "plain")] : []));
+  };
+  const d = modal(el("small", {}, niceDate(day)), el("h2", {}, "What did you make?"), search, results,
+    el("div", { className: "row actions" }, btn("Cancel", () => d.close())));
+  draw();
+}
+
+function calendar() {
+  const box = el("div", { className: "calwrap" });
+  const now = today();
+  diaryState.day ||= now;
+  diaryState.month ||= diaryState.day.slice(0, 7);
+  const draw = () => {
+    const [y, m] = diaryState.month.split("-").map(Number);
+    const first = new Date(y, m - 1, 1, 12), length = new Date(y, m, 0).getDate();
+    const goTo = step => {
+      const month = iso(new Date(y, m - 1 + step, 1, 12)).slice(0, 7);
+      diaryState.month = month;
+      diaryState.day = month === now.slice(0, 7) ? now : month + "-01";
+      draw();
+    };
+    const previous = btn("‹", () => goTo(-1)), next = btn("›", () => goTo(1));
+    previous.ariaLabel = "Previous month"; next.ariaLabel = "Next month";
+    next.disabled = diaryState.month >= now.slice(0, 7);
+    const cells = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => el("small", {}, d));
+    for (let i = 0; i < (first.getDay() + 6) % 7; i++) cells.push(el("span"));
+    for (let n = 1; n <= length; n++) {
+      const day = `${diaryState.month}-${String(n).padStart(2, "0")}`;
+      const count = log.filter(x => x.cooked_on === day).length;
+      const cell = btn(String(n), () => { diaryState.day = day; draw(); },
+        "day" + (count ? " has" : "") + (day === now ? " today" : "") + (day === diaryState.day ? " on" : ""));
+      cell.ariaLabel = niceDate(day) + (count ? `, ${count} logged` : "");
+      cell.disabled = day > now;
+      cells.push(cell);
+    }
+    const entries = log.filter(x => x.cooked_on === diaryState.day);
+    box.replaceChildren(
+      el("div", null,
+        el("div", { className: "calhead" }, previous, el("strong", {}, first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })), next),
+        el("div", { className: "cal" }, ...cells),
+        diaryState.day !== now && btn("Go to today", () => { diaryState.day = now; diaryState.month = now.slice(0, 7); draw(); })),
+      el("div", { className: "dayview" }, el("h3", {}, diaryState.day === now ? "Today" : niceDate(diaryState.day)),
+        btn(entries.length ? "+ Add another" : "+ Add what you made", () => pickRecipe(diaryState.day), "primary"),
+        !entries.length && el("p", {}, "Nothing logged."),
+        ...entries.map(x => entryCard(x, false))));
+  };
+  draw();
+  return box;
 }
 
 function diary() {
+  const tab = (mode, text) => btn(text, () => { diaryState.mode = mode; diary(); }, "chip" + (diaryState.mode === mode ? " on" : ""));
   page("diary", el("h1", {}, "Cooking diary"),
-    log.length > 0 && btn("✨ Your year in food", () => wrapped(), "primary"),
-    !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
-    el("div", { className: "entries" }, ...log.map(x => {
-      const r = recipes.find(r => r.id === x.recipe_id);
-      const image = x.photo || r?.image;
-      return el("article", { className: "entry" },
-        image && el("img", { className: "shot", src: image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }),
-        el("small", {}, niceDate(x.cooked_on)), el("h3", {}, x.title),
-        x.rating && el("div", { className: "rating", ariaLabel: `${x.rating} out of 5` }, stars(x.rating)),
-        x.note && el("p", { className: "pre" }, x.note),
-        el("div", { className: "row" }, r && btn("Recipe", () => view(r)), btn("Edit", () => logForm(x, diary)),
-          btn("Delete", async () => {
-            if (!confirm("Delete this diary entry?")) return;
-            ok(await db.from("cook_log").delete().eq("id", x.id));
-            await load(); diary();
-          })));
-    })));
+    el("div", { className: "row spread" }, el("div", { className: "row" }, tab("list", "List"), tab("calendar", "Calendar")),
+      log.length > 0 && btn("✨ Your year in food", () => wrapped())),
+    ...(diaryState.mode === "calendar" ? [calendar()] : [
+      !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
+      el("div", { className: "entries" }, ...log.map(x => entryCard(x)))]));
   listScreen = diary;
 }
 
@@ -437,6 +530,7 @@ async function uploadPhoto(file) {
 function categoryForm(existing) {
   return new Promise(resolve => {
     let saved = null;
+    const problem = el("p", { className: "problem", role: "alert" });
     const name = el("input", { required: true, value: existing?.name || "" });
     const kind = el("select", {}, ...groups().map(g => el("option", { value: g }, g)), el("option", { value: "" }, "+ New group…"));
     kind.value = existing ? group(existing) : "Other";
@@ -451,12 +545,14 @@ function categoryForm(existing) {
         chosenGroup = groups().find(g => g.toLowerCase() === chosenGroup.toLowerCase()) || chosenGroup;
         const row = { name: name.value.trim(), kind: chosenGroup };
         if (!row.name || !row.kind) return;
+        const twin = categories.find(c => c.id !== existing?.id && c.name.toLowerCase() === row.name.toLowerCase());
+        if (twin) return problem.textContent = `You already have a category called “${twin.name}” (under ${group(twin)}).`;
         const { data, error } = await (existing ? db.from("categories").update(row).eq("id", existing.id) : db.from("categories").insert(row)).select().single();
-        if (error) { d.close(); return say(error.message); }
+        if (error) return problem.textContent = friendly(error);
         saved = data;
         d.close();
-      } }, el("label", {}, "Name", name), el("label", {}, "Group", kind), newGroupLabel,
-        el("div", { className: "row" }, el("button", { className: "primary" }, "Save"), btn("Cancel", () => d.close()))));
+      } }, el("label", {}, "Name", name), el("label", {}, "Group", kind), newGroupLabel, problem,
+        el("div", { className: "row actions" }, btn("Cancel", () => d.close()), el("button", { className: "primary" }, "Save"))));
     d.addEventListener("close", async () => { if (saved) await load(); resolve(saved); });
   });
 }
@@ -477,9 +573,9 @@ function timePicker(title, value, done) {
   const mins = column("Minutes", 59, total % 60);
   const finish = text => { d.close(); done(text); };
   const d = modal(el("h2", {}, title), el("div", { className: "timepick" }, hours.box, mins.box),
-    el("div", { className: "row center" },
-      btn("Done", () => finish([hours.value() && `${hours.value()} hr`, mins.value() && `${mins.value()} min`].filter(Boolean).join(" ")), "primary"),
-      btn("Clear", () => finish("")), btn("Cancel", () => d.close())));
+    el("div", { className: "row actions" },
+      btn("Clear", () => finish(""), "left"), btn("Cancel", () => d.close()),
+      btn("Done", () => finish([hours.value() && `${hours.value()} hr`, mins.value() && `${mins.value()} min`].filter(Boolean).join(" ")), "primary")));
   hours.show(); mins.show();
 }
 
@@ -515,7 +611,7 @@ function edit(r) {
       row.image = file.files[0] ? await uploadPhoto(file.files[0]) : image;
       const saved = ok(await (r.id ? db.from("recipes").update(row).eq("id", r.id) : db.from("recipes").insert(row)).select().single());
       await load(); say("Saved"); view(saved);
-    } catch (err) { say(err.message); save.disabled = false; }
+    } catch (err) { say(friendly(err)); save.disabled = false; }
   } },
     field("title", "Title", "input", { required: true }),
     current, el("label", {}, image ? "Change picture" : "Picture", file),
@@ -527,7 +623,7 @@ function edit(r) {
     el("details", {}, el("summary", {}, "Nutrition per serving (optional)"),
       ...NUTRIENTS.map(([k, name]) => el("label", {}, name, nutrition[k]))),
     field("notes", "Notes", "textarea", { rows: 3 }),
-    el("div", { className: "row" }, save, btn("Cancel", () => r.id ? view(r) : add())));
+    el("div", { className: "row actions" }, btn("Cancel", () => r.id ? view(r) : add()), save));
   page(r.id ? "home" : "add", el("h2", {}, r.id ? "Edit recipe" : "New recipe"), form);
 }
 
@@ -551,7 +647,7 @@ function add() {
       go.disabled = false;
       if (!go.isConnected) return; // they left this screen
       if (error || data.error) {
-        say(data?.error || error.message);
+        say(friendly(data?.error || error));
         return edit({ source_url: link });
       }
       say("Check it over, then press Save.");
@@ -663,6 +759,8 @@ async function start() {
   if (shared) return sharedView(shared);
   const { data } = await db.auth.getSession();
   if (!data.session) return login();
-  await load(); home();
+  try { await load(); }
+  catch { return app.replaceChildren(el("h2", {}, "Couldn't load your recipes"), btn("Try again", start, "primary")); }
+  home();
 }
 start();

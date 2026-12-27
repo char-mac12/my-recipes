@@ -92,3 +92,19 @@ details .facts{margin-top:8px}
 .wheelcol{height:220px;overflow-y:auto;scroll-snap-type:y mandatory;padding:88px 0;scrollbar-width:none;overscroll-behavior:contain}
 .wheelcol button{display:block;width:100%;height:44px;padding:0;border:0;background:none;scroll-snap-align:center;font-size:1.3rem;color:var(--mute)}
 .wheelcol button.on{color:var(--ink);font-weight:700}
+.actions{justify-content:flex-end}.actions .left{margin-right:auto}
+.problem{color:#b3261e;margin:8px 0}.problem:empty{display:none}
+.spread{justify-content:space-between}
+.calhead{display:flex;justify-content:space-between;align-items:center;margin:8px 0}.calhead button{min-width:48px;font-size:1.3rem;padding:6px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;margin-bottom:8px}
+.cal small{color:var(--mute)}
+.cal .day{position:relative;min-height:46px;padding:0 0 8px}
+.day.today{border:2px solid var(--accent);font-weight:700}
+.day.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.day.has:after{content:"";position:absolute;bottom:6px;left:50%;transform:translateX(-50%);width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.day.on.has:after{background:#fff}
+button:disabled{opacity:.35;cursor:default}
+.dayview .entry{margin-top:12px}
+.picklist{display:grid;gap:6px;max-height:40dvh;overflow-y:auto;margin:8px 0}
+.picklist button{text-align:left;flex-shrink:0}.picklist .plain{color:var(--accent)}
+@media(min-width:760px){.calwrap{display:grid;grid-template-columns:420px 1fr;gap:32px;align-items:start}}
