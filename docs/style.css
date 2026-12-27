@@ -110,3 +110,15 @@ button:disabled{opacity:.35;cursor:default}
 @media(min-width:760px){.calwrap{display:grid;grid-template-columns:420px 1fr;gap:32px;align-items:start}}
 .addcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;max-width:640px}
 .addcard h2{margin:0;font-size:1.15rem}.addcard p{margin:2px 0 8px;color:var(--mute)}
+/* own dropdown arrow, so it sits in from the edge */
+select{-webkit-appearance:none;appearance:none;padding-right:44px;
+  background:var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' fill='none' stroke='%23776c63' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 16px center}
+.addgrid{display:grid;gap:12px}.addcard{margin:0;max-width:none}
+@media(min-width:760px){
+  .addgrid{grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;gap:20px}
+  .addcard{padding:20px}
+  .addcard:nth-child(2){grid-column:2;grid-row:1/span 2;display:flex;flex-direction:column}
+  .addcard:nth-child(2) form{flex:1;display:flex;flex-direction:column}
+  .addcard:nth-child(2) textarea{flex:1;min-height:260px}
+  .addcard:nth-child(3){grid-column:1;grid-row:2;align-self:start}
+}

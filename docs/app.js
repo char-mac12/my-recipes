@@ -694,7 +694,7 @@ function add() {
   const go = el("button", { className: "primary" }, "Import");
   const text = el("textarea", { rows: 6, required: true, ariaLabel: "Recipe text", placeholder: "Recipe name\n\nIngredients\n…\n\nMethod\n…" });
   const card = (title, help, ...kids) => el("section", { className: "addcard" }, el("h2", {}, title), el("p", {}, help), ...kids);
-  page("add", el("h1", {}, "Add a recipe"),
+  page("add", el("h1", {}, "Add a recipe"), el("div", { className: "addgrid" },
     card("From a link", "A recipe website, or a recipe someone shared with you.",
     el("form", { onsubmit: async e => {
       e.preventDefault();
@@ -725,7 +725,7 @@ function add() {
         say("Check it's split up correctly, then press Save.");
         edit(parsed);
       } }, text, el("div", { className: "row actions" }, pasteButton(text), el("button", { className: "primary" }, "Sort it out")))),
-    card("From scratch", "Fill in the boxes yourself.", btn("Type it in myself", () => edit({}))));
+    card("From scratch", "Fill in the boxes yourself.", btn("Type it in myself", () => edit({})))));
 }
 
 const spinOptions = { fresh: false, quick: false };
