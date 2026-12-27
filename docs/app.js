@@ -206,9 +206,15 @@ async function share(r) {
   } catch (e) { if (e.name !== "AbortError") say("Couldn't share that"); }
 }
 
+function closeButton(onclick, cls) {
+  const b = btn("✕", onclick, cls);
+  b.ariaLabel = "Close";
+  return b;
+}
+
 function modal(...kids) {
   const d = el("dialog", { onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } },
-    el("div", {}, ...kids));
+    el("div", {}, closeButton(() => d.close(), "x"), ...kids));
   document.body.append(d);
   d.showModal();
   return d;
@@ -613,6 +619,11 @@ function edit(r) {
   if (image) current.append(el("img", { className: "thumb", src: image, alt: "Current picture", referrerPolicy: "no-referrer" }),
     btn("Remove picture", () => { image = ""; current.replaceChildren(); }));
   const save = el("button", { className: "primary" }, "Save");
+  let changed = false; // so a stray tap on close doesn't throw typing away
+  const cancel = () => {
+    if (changed && !confirm("Leave without saving your changes?")) return;
+    r.id ? view(r) : add();
+  };
   const form = el("form", { onsubmit: async e => {
     e.preventDefault();
     save.disabled = true;
@@ -636,8 +647,11 @@ function edit(r) {
     el("details", {}, el("summary", {}, "Nutrition per serving (optional)"),
       ...NUTRIENTS.map(([k, name]) => el("label", {}, name, nutrition[k]))),
     field("notes", "Notes", "textarea", { rows: 3 }),
-    el("div", { className: "row actions" }, btn("Cancel", () => r.id ? view(r) : add()), save));
-  page(r.id ? "home" : "add", el("h2", {}, r.id ? "Edit recipe" : "New recipe"), form);
+    el("div", { className: "row actions" }, btn("Cancel", cancel), save));
+  form.addEventListener("input", () => changed = true);
+  form.addEventListener("change", () => changed = true);
+  page(r.id ? "home" : "add",
+    el("div", { className: "topbar" }, el("h2", {}, r.id ? "Edit recipe" : "New recipe"), closeButton(cancel, "round")), form);
 }
 
 // splits a pasted recipe into its parts; the result is always checked on the edit screen
@@ -767,10 +781,12 @@ function wheel(cat = "all") {
         el("p", {}, "🎉 Tonight you're making"), el("h2", {}, winner.title),
         winner.image && picture(winner, "hero"),
         el("div", { className: "row center" }, btn("Open recipe", () => view(winner), "primary"),
-          btn("Spin again", () => { d.close(); spin.click(); }), btn("Close", () => d.close())));
+          btn("Spin again", () => { d.close(); spin.click(); })));
     }, 4100);
   }, "primary");
   spin.disabled = !pool.length;
+  canvas.onclick = () => spin.click(); // does nothing while the button is disabled
+  canvas.ariaHidden = "true"; // the Spin button is the keyboard and screen reader route
   page("wheel", el("h1", {}, "What shall we cook?"), chips(cat, wheel),
     el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")),
     el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),

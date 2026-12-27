@@ -122,3 +122,10 @@ select{-webkit-appearance:none;appearance:none;padding-right:44px;
   .addcard:nth-child(2) textarea{flex:1;min-height:260px}
   .addcard:nth-child(3){grid-column:1;grid-row:2;align-self:start}
 }
+.topbar{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;
+  background:var(--bg);padding:calc(env(safe-area-inset-top) + 4px) 0 8px}
+.topbar h2{margin:0}
+.round,dialog .x{width:44px;height:44px;flex-shrink:0;border-radius:50%;padding:0}
+dialog .x{position:sticky;top:8px;float:right;margin:-8px -8px 0 8px;z-index:2}
+canvas{cursor:pointer;-webkit-tap-highlight-color:transparent}
+@media(min-width:760px){.topbar{top:66px;max-width:640px}}
