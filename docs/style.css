@@ -81,3 +81,14 @@ dialog .sticky{position:sticky;bottom:-20px;background:var(--bg);padding:10px 0;
 .entries{margin-top:16px}
 .scaler strong{min-width:2ch;text-align:center}.scaler button{min-width:44px}
 details .facts{margin-top:8px}
+.search{position:relative}.search input{padding-right:48px}
+.search input::-webkit-search-cancel-button{display:none}
+.search .clear{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:none;width:40px;height:40px;padding:0}
+.thumb{display:block;max-width:180px;border-radius:10px;margin:4px 0}
+.time{min-width:160px;text-align:left}
+.timepick{display:grid;grid-template-columns:1fr 1fr;gap:12px;text-align:center}
+.wheelwrap{position:relative}
+.wheelwrap:before{content:"";position:absolute;left:0;right:0;top:88px;height:44px;border-radius:10px;background:#a8432a22;pointer-events:none}
+.wheelcol{height:220px;overflow-y:auto;scroll-snap-type:y mandatory;padding:88px 0;scrollbar-width:none;overscroll-behavior:contain}
+.wheelcol button{display:block;width:100%;height:44px;padding:0;border:0;background:none;scroll-snap-align:center;font-size:1.3rem;color:var(--mute)}
+.wheelcol button.on{color:var(--ink);font-weight:700}

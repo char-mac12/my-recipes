@@ -79,16 +79,19 @@ async function toggleFavourite(r) {
 
 // which heading a category sits under, worked out from its name
 const MEALS = ["breakfast", "quick breakfasts", "lunch", "dinner", "starter", "side dish", "salad side", "snack", "nosh", "dessert", "drinks", "cocktail", "cocktails", "dip", "sauce"];
-const GROUPS = ["Meals", "Dishes", "Cuisines", "Other"];
+const BUILT_IN = ["Meals", "Dishes", "Cuisines", "Other"];
+// built-in headings plus any you've made; "Other" stays last
+const groups = () => ["Meals", "Dishes", "Cuisines",
+  ...[...new Set(categories.map(c => c.kind).filter(k => k && !BUILT_IN.includes(k)))].sort(), "Other"];
 function group(c) {
-  if (GROUPS.includes(c.kind)) return c.kind;
+  if (c.kind) return c.kind;
   const n = c.name.toLowerCase();
   return MEALS.includes(n) ? "Meals" : ["baking", "curry", "fruit salad"].includes(n) ? "Dishes" : n.endsWith("cuisine") ? "Cuisines" : "Other";
 }
 
 // collapsible groups of tick boxes; "chosen" is a Set of category ids
 function categoryBoxes(chosen, onchange = () => {}) {
-  return el("div", { className: "groups" }, ...GROUPS.map(name => {
+  return el("div", { className: "groups" }, ...groups().map(name => {
     const items = categories.filter(c => group(c) === name);
     if (!items.length) return null;
     const count = el("span"), update = () => { const n = items.filter(c => chosen.has(c.id)).length; count.textContent = n ? ` (${n})` : ""; };
@@ -101,7 +104,7 @@ function categoryBoxes(chosen, onchange = () => {}) {
 
 // ticks in the same group widen the results (Italian or Thai); different groups narrow them (Italian dinners)
 function matchesPicked(r) {
-  return GROUPS.every(g => {
+  return groups().every(g => {
     const wanted = categories.filter(c => filter.picked.has(c.id) && group(c) === g);
     return !wanted.length || wanted.some(c => r.category_ids.includes(c.id));
   });
@@ -148,8 +151,13 @@ function home() {
     ...[["new", "Recently saved"], ["old", "Oldest saved"], ["az", "A to Z"], ["za", "Z to A"], ["quick", "Quickest"]]
       .map(([value, text]) => el("option", { value }, text)));
   sort.value = filter.sort;
+  const search = el("input", { type: "search", placeholder: "Search name or ingredient", ariaLabel: "Search", value: filter.q,
+    oninput: () => { filter.q = search.value; clear.hidden = !search.value; draw(); } });
+  const clear = btn("✕", () => { search.value = filter.q = ""; clear.hidden = true; draw(); search.focus(); }, "clear");
+  clear.ariaLabel = "Clear search"; clear.hidden = !filter.q;
+  const searchBox = el("div", { className: "search" }, search, clear);
   page("home", el("h1", {}, "My Recipes"),
-    el("input", { type: "search", placeholder: "Search name or ingredient", value: filter.q, oninput: e => { filter.q = e.target.value; draw(); } }),
+    searchBox,
     chips(filter.cat, id => { filter.cat = id; home(); }), sort, grid);
   draw();
   listScreen = home;
@@ -254,6 +262,17 @@ function shareMenu(r) {
       btn("Close", () => d.close())));
 }
 
+const SHARED = ["title", "image", "source_url", "servings", "prep_time", "cook_time", "total_time", "ingredients", "steps"];
+// puts a copy in the signed-in person's recipes, unless they already have it
+async function saveCopy(shared) {
+  const same = recipes.find(x => x.title === shared.title && x.ingredients === shared.ingredients);
+  if (same) return same;
+  const row = Object.fromEntries(SHARED.map(k => [k, shared[k] || ""]));
+  const saved = ok(await db.from("recipes").insert(row).select().single());
+  await load();
+  return saved;
+}
+
 async function sharedView(id) {
   const { data, error } = await db.rpc("shared_recipe", { link: id });
   const r = data?.[0];
@@ -261,8 +280,18 @@ async function sharedView(id) {
   document.body.classList.remove("login");
   if (error || !r) return app.replaceChildren(el("h2", {}, "This recipe isn't available"), el("p", {}, "The link may have been turned off."));
   document.title = r.title;
+  const { data: auth } = await db.auth.getSession();
+  if (auth.session) await load();
+  const leave = () => { history.replaceState(null, "", location.pathname); document.title = "My Recipes"; };
+  const save = auth.session
+    ? el("div", { className: "row" }, btn("Save to my recipes", async e => {
+        e.target.disabled = true;
+        try { const saved = await saveCopy(r); leave(); say("In your recipes"); view(saved); }
+        catch { e.target.disabled = false; }
+      }, "primary"), btn("My recipes", () => { leave(); home(); }))
+    : el("div", { className: "row" }, btn("Sign in to save this", login, "primary"));
   const facts = [["Prep", r.prep_time], ["Cook", r.cook_time], ["Total", r.total_time], ["Serves", r.servings]].filter(f => f[1]);
-  app.replaceChildren(...[el("h1", {}, r.title), r.image && picture(r, "hero"),
+  app.replaceChildren(...[el("h1", {}, r.title), save, r.image && picture(r, "hero"),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     el("div", { className: "columns" },
       ingredientsSection(r),
@@ -409,34 +438,71 @@ function categoryForm(existing) {
   return new Promise(resolve => {
     let saved = null;
     const name = el("input", { required: true, value: existing?.name || "" });
-    const kind = el("select", {}, ...GROUPS.map(g => el("option", { value: g }, g)));
+    const kind = el("select", {}, ...groups().map(g => el("option", { value: g }, g)), el("option", { value: "" }, "+ New group…"));
     kind.value = existing ? group(existing) : "Other";
+    const newGroup = el("input", { placeholder: "e.g. Occasions" });
+    const newGroupLabel = el("label", { hidden: true }, "New group name", newGroup);
+    kind.onchange = () => { newGroupLabel.hidden = kind.value !== ""; newGroup.required = kind.value === ""; };
     const d = modal(el("h2", {}, existing ? "Edit category" : "New category"),
       el("form", { onsubmit: async e => {
         e.preventDefault();
         e.stopPropagation();
-        const row = { name: name.value.trim(), kind: kind.value };
-        if (!row.name) return;
+        let chosenGroup = kind.value || newGroup.value.trim();
+        chosenGroup = groups().find(g => g.toLowerCase() === chosenGroup.toLowerCase()) || chosenGroup;
+        const row = { name: name.value.trim(), kind: chosenGroup };
+        if (!row.name || !row.kind) return;
         const { data, error } = await (existing ? db.from("categories").update(row).eq("id", existing.id) : db.from("categories").insert(row)).select().single();
         if (error) { d.close(); return say(error.message); }
         saved = data;
         d.close();
-      } }, el("label", {}, "Name", name), el("label", {}, "Group", kind),
+      } }, el("label", {}, "Name", name), el("label", {}, "Group", kind), newGroupLabel,
         el("div", { className: "row" }, el("button", { className: "primary" }, "Save"), btn("Cancel", () => d.close()))));
     d.addEventListener("close", async () => { if (saved) await load(); resolve(saved); });
   });
+}
+
+// two scrolling columns for hours and minutes
+function timePicker(title, value, done) {
+  const ROW = 44, total = minutes(value) === Infinity ? 0 : minutes(value);
+  const column = (label, max, start) => {
+    const list = el("div", { className: "wheelcol", tabIndex: 0, ariaLabel: label });
+    let chosen = start;
+    const mark = () => [...list.children].forEach((b, i) => b.classList.toggle("on", i === chosen));
+    for (let n = 0; n <= max; n++) list.append(btn(String(n), () => list.scrollTo({ top: n * ROW, behavior: "smooth" })));
+    list.onscroll = () => { chosen = Math.min(max, Math.max(0, Math.round(list.scrollTop / ROW))); mark(); };
+    return { list, value: () => chosen, show: () => { list.scrollTop = start * ROW; mark(); },
+      box: el("div", null, el("small", {}, label), el("div", { className: "wheelwrap" }, list)) };
+  };
+  const hours = column("Hours", Math.max(48, Math.floor(total / 60)), Math.floor(total / 60));
+  const mins = column("Minutes", 59, total % 60);
+  const finish = text => { d.close(); done(text); };
+  const d = modal(el("h2", {}, title), el("div", { className: "timepick" }, hours.box, mins.box),
+    el("div", { className: "row center" },
+      btn("Done", () => finish([hours.value() && `${hours.value()} hr`, mins.value() && `${mins.value()} min`].filter(Boolean).join(" ")), "primary"),
+      btn("Clear", () => finish("")), btn("Cancel", () => d.close())));
+  hours.show(); mins.show();
 }
 
 function edit(r) {
   const inputs = {};
   const field = (key, label, tag = "input", props = {}) =>
     el("label", {}, label, inputs[key] = el(tag, { value: r[key] || "", ...props }));
+  const timeField = (key, label) => {
+    const input = inputs[key] = el("input", { type: "hidden", value: r[key] || "" });
+    const button = btn(input.value || "Set time", () => timePicker(label, input.value, v => { input.value = v; button.textContent = v || "Set time"; }), "time");
+    button.ariaLabel = label;
+    return el("div", null, el("p", {}, label), button, input);
+  };
   const chosen = new Set(r.category_ids || []);
   const nutrition = Object.fromEntries(NUTRIENTS.map(([k]) => [k, el("input", { value: r.nutrition?.[k] || "" })]));
   const boxes = el("div");
   const drawBoxes = () => boxes.replaceChildren(categoryBoxes(chosen));
   drawBoxes();
   const file = el("input", { type: "file", accept: "image/*" });
+  let image = r.image || ""; // keeps the picture an import or earlier save gave it
+  const current = el("div");
+  if (image) current.append(el("img", { className: "thumb", src: image, alt: "Current picture", referrerPolicy: "no-referrer" }),
+    btn("Remove picture", () => { image = ""; current.replaceChildren(); }));
   const save = el("button", { className: "primary" }, "Save");
   const form = el("form", { onsubmit: async e => {
     e.preventDefault();
@@ -446,17 +512,15 @@ function edit(r) {
       for (const [k, i] of Object.entries(inputs)) row[k] = i.value.trim();
       const facts = Object.fromEntries(Object.entries(nutrition).map(([k, i]) => [k, i.value.trim()]).filter(([, v]) => v));
       if (Object.keys(facts).length || r.nutrition) row.nutrition = facts;
-      if (file.files[0]) row.image = await uploadPhoto(file.files[0]);
+      row.image = file.files[0] ? await uploadPhoto(file.files[0]) : image;
       const saved = ok(await (r.id ? db.from("recipes").update(row).eq("id", r.id) : db.from("recipes").insert(row)).select().single());
       await load(); say("Saved"); view(saved);
     } catch (err) { say(err.message); save.disabled = false; }
   } },
     field("title", "Title", "input", { required: true }),
-    el("label", {}, "Picture from your phone", file),
-    field("image", "or picture link", "input", { type: "url" }),
+    current, el("label", {}, image ? "Change picture" : "Picture", file),
     field("source_url", "Source link", "input", { type: "url" }),
-    field("servings", "Servings"), field("prep_time", "Prep time", "input", { placeholder: "e.g. 15 min" }),
-    field("cook_time", "Cook time"), field("total_time", "Total time", "input", { placeholder: "e.g. 1 hr 10 min" }),
+    field("servings", "Servings"), timeField("prep_time", "Prep time"), timeField("cook_time", "Cook time"), timeField("total_time", "Total time"),
     el("p", {}, "Categories"), boxes, btn("+ New category", async () => { const c = await categoryForm(); if (c) { chosen.add(c.id); drawBoxes(); } }),
     field("ingredients", "Ingredients (one per line)", "textarea", { rows: 10 }),
     field("steps", "Instructions (one step per line)", "textarea", { rows: 10 }),
@@ -475,6 +539,14 @@ function add() {
       e.preventDefault();
       go.disabled = true; say("Importing…");
       const link = url.value.trim();
+      const shareId = /[?&]r=([0-9a-f-]{36})/i.exec(link)?.[1];
+      if (shareId) {
+        const { data } = await db.rpc("shared_recipe", { link: shareId });
+        go.disabled = false;
+        if (!data?.[0]) return say("That share link isn't available");
+        const saved = await saveCopy(data[0]);
+        say("In your recipes"); return view(saved);
+      }
       const { data, error } = await db.functions.invoke("import-recipe", { body: { url: link } });
       go.disabled = false;
       if (!go.isConnected) return; // they left this screen
@@ -484,7 +556,7 @@ function add() {
       }
       say("Check it over, then press Save.");
       edit({ ...data.recipe, source_url: link });
-    } }, el("label", {}, "Paste a recipe link", url), go),
+    } }, el("label", {}, "Paste a link from a website or a shared recipe", url), go),
     el("p", {}, "or"), btn("Type it in myself", () => edit({})));
 }
 
@@ -564,10 +636,17 @@ function settings() {
     }));
   page("settings", el("h1", {}, "Settings"), el("h3", {}, "Categories"),
     btn("+ New category", async () => { const c = await categoryForm(); if (c) { openGroups.add(group(c)); settings(); } }, "primary"),
-    ...GROUPS.map(g => {
+    ...groups().map(g => {
       const items = categories.filter(c => group(c) === g);
       return items.length > 0 && el("details", { open: openGroups.has(g), ontoggle: e => e.target.open ? openGroups.add(g) : openGroups.delete(g) },
-        el("summary", {}, `${g} (${items.length})`), ...items.map(row));
+        el("summary", {}, `${g} (${items.length})`), ...items.map(row),
+        !BUILT_IN.includes(g) && btn("Rename this group", async () => {
+          const name = prompt("Rename group", g)?.trim();
+          if (!name) return;
+          const to = groups().find(x => x.toLowerCase() === name.toLowerCase()) || name;
+          for (const c of items) ok(await db.from("categories").update({ kind: to }).eq("id", c.id));
+          openGroups.add(to); await load(); settings();
+        }));
     }),
     el("h3", {}, "Your data"), btn("Download backup", backup),
     el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; login(); }));
