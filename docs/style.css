@@ -108,3 +108,5 @@ button:disabled{opacity:.35;cursor:default}
 .picklist{display:grid;gap:6px;max-height:40dvh;overflow-y:auto;margin:8px 0}
 .picklist button{text-align:left;flex-shrink:0}.picklist .plain{color:var(--accent)}
 @media(min-width:760px){.calwrap{display:grid;grid-template-columns:420px 1fr;gap:32px;align-items:start}}
+.addcard{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;max-width:640px}
+.addcard h2{margin:0;font-size:1.15rem}.addcard p{margin:2px 0 8px;color:var(--mute)}

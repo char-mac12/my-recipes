@@ -54,11 +54,24 @@ function friendly(error) {
 }
 const ok = ({ data, error }) => { if (error) { say(friendly(error)); throw error; } return data; };
 
+const STARTERS = {
+  Meals: ["Breakfast", "Lunch", "Dinner"],
+  Cuisines: ["Indian", "Italian", "British", "Greek", "Chinese", "Japanese"],
+  "Dietary Requirements": ["Vegetarian", "Vegan"],
+};
+
 async function load() {
   [recipes, categories] = await Promise.all([
     db.from("recipes").select("*").order("created_at", { ascending: false }).then(ok),
     db.from("categories").select("*").order("name").then(ok),
   ]);
+  // nothing at all yet means a new account
+  if (!recipes.length && !categories.length) {
+    const rows = Object.entries(STARTERS).flatMap(([kind, names]) => names.map(name => ({ name, kind })));
+    const added = await db.from("categories").insert(rows).select();
+    categories = (added.data || []).sort((a, b) => a.name.localeCompare(b.name));
+    if (added.error) console.error(added.error);
+  }
   const { data, error } = await db.from("cook_log").select("*").order("cooked_on", { ascending: false }).order("created_at", { ascending: false });
   log = data || [];
   if (error) say("Diary isn't set up yet: run supabase/diary.sql");
@@ -627,10 +640,62 @@ function edit(r) {
   page(r.id ? "home" : "add", el("h2", {}, r.id ? "Edit recipe" : "New recipe"), form);
 }
 
+// splits a pasted recipe into its parts; the result is always checked on the edit screen
+function parseText(text) {
+  const out = { title: "", ingredients: [], steps: [], notes: [] };
+  const heading = [["ingredients", /^(ingredients|you(['’]ll| will)? need)\b/i],
+    ["steps", /^(method|instructions|directions|steps|preparation|how to make( it)?)\b/i], ["notes", /^(notes?|tips?)\b/i]];
+  const bullet = /^\s*(?:[•●▪▢☐*·]|[-–](?=\s))\s*/, numbered = /^(?:step\s*\d+\s*[:.)-]?|\d+[.)](?=\s))\s*/i;
+  let section = "", guessedSteps = false;
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(bullet, "").trim();
+    if (!line) continue;
+    if (/^step\s*\d+\s*:?$/i.test(line)) continue;
+    const bare = line.replace(/[#*_:]+/g, "").trim();
+    const found = bare.length < 40 && heading.find(([, pattern]) => pattern.test(bare));
+    if (found) { section = found[0]; continue; }
+    if (/^https?:\/\/\S+$/i.test(line)) { out.source_url = line; continue; }
+    const serves = /^(?:serves|servings|makes|yield)\s*:?\s*(.{1,30})$/i.exec(line);
+    if (serves && /\d/.test(serves[1])) { out.servings = serves[1]; continue; }
+    const time = /^(prep|preparation|cook|cooking|total)(?:\s*time)?\s*:?\s*(\d.{0,25})$/i.exec(line);
+    if (time && /\d\s*(h|m)/i.test(time[2])) {
+      const key = time[1].toLowerCase().startsWith("p") ? "prep_time" : time[1].toLowerCase().startsWith("c") ? "cook_time" : "total_time";
+      const total = minutes(time[2]);
+      out[key] = /\d\.\d/.test(time[2]) ? time[2]
+        : [total >= 60 && `${Math.floor(total / 60)} hr`, total % 60 && `${total % 60} min`].filter(Boolean).join(" ");
+      continue;
+    }
+    if (!out.title && !section) { out.title = bare; continue; }
+    let part = section;
+    if (!part) { // no headings: short lines are ingredients until the first sentence
+      guessedSteps ||= numbered.test(line) || line.length > 80 || (/[.!]$/.test(line) && line.split(" ").length > 5);
+      part = guessedSteps ? "steps" : "ingredients";
+    }
+    if (part !== "notes") line = line.replace(numbered, "");
+    out[part].push(line);
+  }
+  for (const k of ["ingredients", "steps", "notes"]) out[k] = out[k].join("\n");
+  return out;
+}
+
+// reads the clipboard when tapped; phones may ask you to confirm
+function pasteButton(target, tidy = t => t) {
+  return "readText" in (navigator.clipboard || {}) && btn("📋 Paste", async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) return say("Nothing to paste yet. Copy something first.");
+      target.value = tidy(text);
+    } catch { say("Couldn't read the clipboard. Press and hold in the box, then tap Paste."); target.focus(); }
+  });
+}
+
 function add() {
-  const url = el("input", { type: "url", placeholder: "https://…", required: true });
+  const url = el("input", { type: "url", placeholder: "https://…", required: true, ariaLabel: "Recipe link" });
   const go = el("button", { className: "primary" }, "Import");
+  const text = el("textarea", { rows: 6, required: true, ariaLabel: "Recipe text", placeholder: "Recipe name\n\nIngredients\n…\n\nMethod\n…" });
+  const card = (title, help, ...kids) => el("section", { className: "addcard" }, el("h2", {}, title), el("p", {}, help), ...kids);
   page("add", el("h1", {}, "Add a recipe"),
+    card("From a link", "A recipe website, or a recipe someone shared with you.",
     el("form", { onsubmit: async e => {
       e.preventDefault();
       go.disabled = true; say("Importing…");
@@ -652,8 +717,15 @@ function add() {
       }
       say("Check it over, then press Save.");
       edit({ ...data.recipe, source_url: link });
-    } }, el("label", {}, "Paste a link from a website or a shared recipe", url), go),
-    el("p", {}, "or"), btn("Type it in myself", () => edit({})));
+    } }, url, el("div", { className: "row actions" }, pasteButton(url, t => /https?:\/\/\S+/.exec(t)?.[0] || t), go))),
+    card("From text", "Copied from a message, your notes or a website that won't import.",
+      el("form", { onsubmit: e => {
+        e.preventDefault();
+        const parsed = parseText(text.value);
+        say("Check it's split up correctly, then press Save.");
+        edit(parsed);
+      } }, text, el("div", { className: "row actions" }, pasteButton(text), el("button", { className: "primary" }, "Sort it out")))),
+    card("From scratch", "Fill in the boxes yourself.", btn("Type it in myself", () => edit({}))));
 }
 
 const spinOptions = { fresh: false, quick: false };
