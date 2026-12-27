@@ -60,7 +60,11 @@ function parseRecipe(html: string): any {
     const r = find(data);
     if (!r) continue;
     const image = [r.image].flat()[0];
+    const facts = Object.fromEntries(Object.entries({ calories: "calories", protein: "proteinContent",
+      carbs: "carbohydrateContent", fat: "fatContent", fibre: "fiberContent" })
+      .map(([key, field]) => [key, clean(r.nutrition?.[field])]).filter(([, value]) => value));
     return {
+      ...(Object.keys(facts).length ? { nutrition: facts } : {}),
       title: clean(r.name),
       image: (typeof image === "string" ? image : image?.url) || null,
       servings: clean([r.recipeYield].flat().pop()),

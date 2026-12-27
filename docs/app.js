@@ -16,7 +16,15 @@ function say(text) {
   m.textContent = text || ""; m.hidden = !text;
   if (text) msgTimer = setTimeout(() => m.hidden = true, 5000);
 }
+let listScreen = null, back = null; // the list you're on, and where "Back" should return to
+function goBack() {
+  const to = back || { render: home, y: 0 };
+  to.render();
+  scrollTo(0, to.y);
+}
 function page(tab, ...kids) {
+  listScreen = null;
+  if (tab === "wheel" || tab === "add" || tab === "settings") back = null;
   wakeLock?.release(); wakeLock = null;
   document.querySelectorAll("dialog").forEach(d => d.remove());
   document.body.classList.toggle("login", tab === "login");
@@ -73,6 +81,7 @@ async function toggleFavourite(r) {
 const MEALS = ["breakfast", "quick breakfasts", "lunch", "dinner", "starter", "side dish", "salad side", "snack", "nosh", "dessert", "drinks", "cocktail", "cocktails", "dip", "sauce"];
 const GROUPS = ["Meals", "Dishes", "Cuisines", "Other"];
 function group(c) {
+  if (GROUPS.includes(c.kind)) return c.kind;
   const n = c.name.toLowerCase();
   return MEALS.includes(n) ? "Meals" : ["baking", "curry", "fruit salad"].includes(n) ? "Dishes" : n.endsWith("cuisine") ? "Cuisines" : "Other";
 }
@@ -143,6 +152,7 @@ function home() {
     el("input", { type: "search", placeholder: "Search name or ingredient", value: filter.q, oninput: e => { filter.q = e.target.value; draw(); } }),
     chips(filter.cat, id => { filter.cat = id; home(); }), sort, grid);
   draw();
+  listScreen = home;
 }
 
 function shareText(r) {
@@ -217,6 +227,7 @@ function diary() {
             await load(); diary();
           })));
     })));
+  listScreen = diary;
 }
 
 const shareLink = r => `${location.origin}${location.pathname}?r=${r.share_id}`;
@@ -254,7 +265,7 @@ async function sharedView(id) {
   app.replaceChildren(...[el("h1", {}, r.title), r.image && picture(r, "hero"),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     el("div", { className: "columns" },
-      el("section", {}, el("h3", {}, "Ingredients"), tickList("ul", r.ingredients)),
+      ingredientsSection(r),
       el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
     /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page"))
   ].filter(Boolean));
@@ -287,7 +298,64 @@ function wrapped(year) {
 const lines = t => (t || "").split("\n").map(x => x.trim()).filter(Boolean);
 const tickList = (tag, text) => el(tag, {}, ...lines(text).map(x => el("li", { onclick: e => e.currentTarget.classList.toggle("done") }, x)));
 
+// ---- serving scaler: changes the number at the start of each ingredient line
+const FRACTIONS = { "¼": .25, "½": .5, "¾": .75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": .125 };
+const NUM = "(?:\\d+\\s+\\d+/\\d+|\\d+\\s*[¼½¾⅓⅔⅛]|\\d+/\\d+|\\d*\\.\\d+|\\d+|[¼½¾⅓⅔⅛])";
+// leaves alone sizes and names such as "2cm ginger", "70% chocolate", "5-spice", "1,000g"
+const QUANTITY = new RegExp(`^(${NUM})(?:(\\s*(?:-|–|to)\\s*)(${NUM}))?(?![\\d/%]|[.,]\\d|-[a-z]|\\s*(?:cm|mm|inch|")(?![a-z]))`, "i");
+const toNumber = t => t.match(/\d+\/\d+|\d*\.\d+|\d+|[¼½¾⅓⅔⅛]/g).reduce((sum, p) =>
+  sum + (FRACTIONS[p] ?? (p.includes("/") ? p.split("/")[0] / p.split("/")[1] : +p)), 0);
+function tidyNumber(n) {
+  if (n >= 10) return String(Math.round(n * 2) / 2);
+  const whole = Math.floor(n + .02), rest = n - whole;
+  if (Math.abs(rest) < .02) return String(whole);
+  const f = Object.keys(FRACTIONS).find(k => Math.abs(FRACTIONS[k] - rest) < .02);
+  return f ? (whole || "") + f : String(+n.toFixed(2));
+}
+function scaleLine(line, factor) {
+  if (factor === 1 || !QUANTITY.test(line)) return line;
+  return line.replace(QUANTITY, (all, a, dash, b) => tidyNumber(toNumber(a) * factor) + (b ? dash + tidyNumber(toNumber(b) * factor) : ""))
+    // prices typed as (95p) or (1.36) scale with the amount
+    .replace(/\((£?)(\d+p|\d+\.\d\d)\)/g, (all, pound, price) => {
+      const pence = Math.round((price.endsWith("p") ? parseInt(price) : price * 100) * factor);
+      return `(${pound}${pence < 100 && !pound ? pence + "p" : (pence / 100).toFixed(2)})`;
+    });
+}
+
+function ingredientsSection(r) {
+  const base = parseInt(/\d+/.exec(r.servings || "")?.[0]) || 0;
+  let serves = base, factor = 1;
+  const done = new Set(), list = el("ul"), controls = el("div", { className: "row scaler" });
+  const note = el("small", {}, "Amounts at the start of a line are scaled. Check the method, tin sizes and timings yourself.");
+  const draw = () => {
+    factor = base ? serves / base : factor;
+    list.replaceChildren(...lines(r.ingredients).map((x, i) => el("li", { className: done.has(i) ? "done" : "",
+      onclick: e => { e.currentTarget.classList.toggle("done") ? done.add(i) : done.delete(i); } }, scaleLine(x, factor))));
+    note.hidden = factor === 1;
+    if (base) {
+      const less = btn("−", () => { serves--; draw(); }), more = btn("+", () => { serves++; draw(); });
+      less.ariaLabel = "Fewer servings"; more.ariaLabel = "More servings"; less.disabled = serves <= 1;
+      controls.replaceChildren(el("span", {}, "Serves"), less, el("strong", {}, serves), more,
+        ...(serves === base ? [] : [btn("Reset", () => { serves = base; draw(); })]));
+    } else {
+      controls.replaceChildren(el("span", {}, "Scale"), ...[[.5, "½×"], [1, "1×"], [2, "2×"], [3, "3×"]]
+        .map(([f, text]) => btn(text, () => { factor = f; draw(); }, "chip" + (factor === f ? " on" : ""))));
+    }
+  };
+  draw();
+  return el("section", {}, el("h3", {}, "Ingredients"), controls, note, list);
+}
+
+// ---- nutrition, per serving
+const NUTRIENTS = [["calories", "Calories"], ["protein", "Protein"], ["carbs", "Carbs"], ["fat", "Fat"], ["fibre", "Fibre"], ["iron", "Iron"]];
+function nutritionBox(r) {
+  const known = NUTRIENTS.filter(([k]) => r.nutrition?.[k]);
+  return known.length > 0 && el("details", {}, el("summary", {}, "Nutrition per serving"),
+    el("div", { className: "facts" }, ...known.map(([k, name]) => el("div", {}, el("small", {}, name), r.nutrition[k]))));
+}
+
 function view(r) {
+  if (listScreen) back = { render: listScreen, y: scrollY };
   const heart = btn(r.favourite ? "♥ Favourite" : "♡ Favourite", async () => {
     await toggleFavourite(r); heart.textContent = r.favourite ? "♥ Favourite" : "♡ Favourite";
   });
@@ -301,7 +369,7 @@ function view(r) {
   const names = categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name).join(" · ");
   const made = log.filter(x => x.recipe_id === r.id); // newest first
   page("home",
-    el("div", { className: "row" }, btn("‹ Back", home), heart, btn("Share", () => shareMenu(r)), btn("Edit", () => edit(r))),
+    el("div", { className: "row" }, btn("‹ Back", goBack), heart, btn("Share", () => shareMenu(r)), btn("Edit", () => edit(r))),
     el("h2", {}, r.title), el("p", {}, names), r.image && picture(r, "hero"),
     el("div", { className: "made" },
       ...(made.some(x => x.cooked_on === today())
@@ -312,14 +380,15 @@ function view(r) {
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
     el("div", { className: "columns" },
-      el("section", {}, el("h3", {}, "Ingredients"), tickList("ul", r.ingredients)),
+      ingredientsSection(r),
       el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
+    nutritionBox(r),
     r.notes && el("h3", {}, "Notes"), el("p", { className: "pre" }, r.notes || ""),
     /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page")),
     btn("Delete recipe", async () => {
       if (!confirm("Delete this recipe?")) return;
       ok(await db.from("recipes").delete().eq("id", r.id));
-      await load(); home();
+      await load(); goBack();
     }));
 }
 
@@ -335,12 +404,27 @@ async function uploadPhoto(file) {
   return db.storage.from("photos").getPublicUrl(path).data.publicUrl;
 }
 
-async function addCategory() {
-  const name = prompt("New category name")?.trim();
-  if (!name) return null;
-  const row = ok(await db.from("categories").insert({ name }).select().single());
-  categories.push(row); categories.sort((a, b) => a.name.localeCompare(b.name));
-  return row;
+// add a category, or edit one; resolves with the saved row, or null if cancelled
+function categoryForm(existing) {
+  return new Promise(resolve => {
+    let saved = null;
+    const name = el("input", { required: true, value: existing?.name || "" });
+    const kind = el("select", {}, ...GROUPS.map(g => el("option", { value: g }, g)));
+    kind.value = existing ? group(existing) : "Other";
+    const d = modal(el("h2", {}, existing ? "Edit category" : "New category"),
+      el("form", { onsubmit: async e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = { name: name.value.trim(), kind: kind.value };
+        if (!row.name) return;
+        const { data, error } = await (existing ? db.from("categories").update(row).eq("id", existing.id) : db.from("categories").insert(row)).select().single();
+        if (error) { d.close(); return say(error.message); }
+        saved = data;
+        d.close();
+      } }, el("label", {}, "Name", name), el("label", {}, "Group", kind),
+        el("div", { className: "row" }, el("button", { className: "primary" }, "Save"), btn("Cancel", () => d.close()))));
+    d.addEventListener("close", async () => { if (saved) await load(); resolve(saved); });
+  });
 }
 
 function edit(r) {
@@ -348,6 +432,7 @@ function edit(r) {
   const field = (key, label, tag = "input", props = {}) =>
     el("label", {}, label, inputs[key] = el(tag, { value: r[key] || "", ...props }));
   const chosen = new Set(r.category_ids || []);
+  const nutrition = Object.fromEntries(NUTRIENTS.map(([k]) => [k, el("input", { value: r.nutrition?.[k] || "" })]));
   const boxes = el("div");
   const drawBoxes = () => boxes.replaceChildren(categoryBoxes(chosen));
   drawBoxes();
@@ -359,6 +444,8 @@ function edit(r) {
     try {
       const row = { category_ids: [...chosen] };
       for (const [k, i] of Object.entries(inputs)) row[k] = i.value.trim();
+      const facts = Object.fromEntries(Object.entries(nutrition).map(([k, i]) => [k, i.value.trim()]).filter(([, v]) => v));
+      if (Object.keys(facts).length || r.nutrition) row.nutrition = facts;
       if (file.files[0]) row.image = await uploadPhoto(file.files[0]);
       const saved = ok(await (r.id ? db.from("recipes").update(row).eq("id", r.id) : db.from("recipes").insert(row)).select().single());
       await load(); say("Saved"); view(saved);
@@ -370,9 +457,11 @@ function edit(r) {
     field("source_url", "Source link", "input", { type: "url" }),
     field("servings", "Servings"), field("prep_time", "Prep time", "input", { placeholder: "e.g. 15 min" }),
     field("cook_time", "Cook time"), field("total_time", "Total time", "input", { placeholder: "e.g. 1 hr 10 min" }),
-    el("p", {}, "Categories"), boxes, btn("+ New category", async () => { const c = await addCategory(); if (c) { chosen.add(c.id); drawBoxes(); } }),
+    el("p", {}, "Categories"), boxes, btn("+ New category", async () => { const c = await categoryForm(); if (c) { chosen.add(c.id); drawBoxes(); } }),
     field("ingredients", "Ingredients (one per line)", "textarea", { rows: 10 }),
     field("steps", "Instructions (one step per line)", "textarea", { rows: 10 }),
+    el("details", {}, el("summary", {}, "Nutrition per serving (optional)"),
+      ...NUTRIENTS.map(([k, name]) => el("label", {}, name, nutrition[k]))),
     field("notes", "Notes", "textarea", { rows: 3 }),
     el("div", { className: "row" }, save, btn("Cancel", () => r.id ? view(r) : add())));
   page(r.id ? "home" : "add", el("h2", {}, r.id ? "Edit recipe" : "New recipe"), form);
@@ -461,26 +550,33 @@ async function backup() {
   say(`Saved ${recipes.length} recipes to your downloads as ${file.name}`);
 }
 
+const openGroups = new Set();
 function settings() {
+  const row = c => el("div", { className: "row" }, el("span", { style: "flex:1" }, c.name),
+    btn("Edit", async () => { if (await categoryForm(c)) settings(); }),
+    btn("Delete", async () => {
+      if (!confirm(`Delete "${c.name}"? Your recipes are kept.`)) return;
+      ok(await db.from("categories").delete().eq("id", c.id));
+      if (filter.cat === c.id) filter.cat = "all";
+      filter.picked.delete(c.id);
+      const y = scrollY;
+      await load(); settings(); scrollTo(0, y);
+    }));
   page("settings", el("h1", {}, "Settings"), el("h3", {}, "Categories"),
-    ...categories.map(c => el("div", { className: "row" }, el("strong", { style: "flex:1" }, c.name),
-      btn("Rename", async () => {
-        const name = prompt("Rename category", c.name)?.trim();
-        if (!name) return;
-        ok(await db.from("categories").update({ name }).eq("id", c.id)); await load(); settings();
-      }),
-      btn("Delete", async () => {
-        if (!confirm(`Delete "${c.name}"? Your recipes are kept.`)) return;
-        ok(await db.from("categories").delete().eq("id", c.id));
-        if (filter.cat === c.id) filter.cat = "all";
-        await load(); settings();
-      }))),
-    btn("+ New category", async () => { if (await addCategory()) settings(); }, "primary"),
+    btn("+ New category", async () => { const c = await categoryForm(); if (c) { openGroups.add(group(c)); settings(); } }, "primary"),
+    ...GROUPS.map(g => {
+      const items = categories.filter(c => group(c) === g);
+      return items.length > 0 && el("details", { open: openGroups.has(g), ontoggle: e => e.target.open ? openGroups.add(g) : openGroups.delete(g) },
+        el("summary", {}, `${g} (${items.length})`), ...items.map(row));
+    }),
     el("h3", {}, "Your data"), btn("Download backup", backup),
     el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; login(); }));
 }
 
-nav.onclick = e => ({ home, add, wheel: () => wheel(), diary, settings })[e.target.closest("button")?.dataset.go]?.();
+nav.onclick = e => {
+  back = null;
+  ({ home, add, wheel: () => wheel(), diary, settings })[e.target.closest("button")?.dataset.go]?.();
+};
 
 async function start() {
   say();
