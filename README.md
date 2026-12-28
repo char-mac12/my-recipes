@@ -8,7 +8,7 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 
 <p>
   <img src="screenshots/login.png" width="240" alt="Sign in screen">
-  <img src="screenshots/recipe.png" width="240" alt="A recipe with cooking times, tweaks and a serving scaler">
+  <img src="screenshots/recipe.png" width="240" alt="A recipe with cooking times, a serving scaler and ingredients">
   <img src="screenshots/spin.png" width="240" alt="The spinning wheel that picks a recipe">
 </p>
 
