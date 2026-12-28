@@ -888,7 +888,7 @@ function pasteButton(target, tidy = t => t) {
   });
 }
 
-function add() {
+function add(prefill) {
   const url = el("input", { type: "url", placeholder: "https://…", required: true, ariaLabel: "Recipe link" });
   const go = el("button", { className: "primary" }, "Import");
   const text = el("textarea", { rows: 6, required: true, ariaLabel: "Recipe text", placeholder: "Recipe name\n\nIngredients\n…\n\nMethod\n…" });
@@ -925,6 +925,7 @@ function add() {
         edit(parsed);
       } }, text, el("div", { className: "row actions" }, pasteButton(text), el("button", { className: "primary" }, "Sort it out")))),
     card("From scratch", "Fill in the boxes yourself.", btn("Type it in myself", () => edit({})))));
+  if (prefill) { url.value = prefill; url.form.requestSubmit(); }
 }
 
 const spinOptions = { fresh: false, quick: false };
@@ -1033,6 +1034,16 @@ nav.onclick = e => {
   ({ home, add, wheel: () => wheel(), diary, settings })[e.target.closest("button")?.dataset.go]?.();
 };
 
+// a recipe sent in from the iPhone share menu: .../#add=<link>
+function sharedLink() {
+  const raw = /^#add=(.+)/.exec(location.hash)?.[1];
+  if (!raw) return "";
+  try {
+    const link = /^https?:\/\//i.test(raw) ? raw : decodeURIComponent(raw);
+    return /^https?:\/\//i.test(link) ? link.trim() : "";
+  } catch { return ""; }
+}
+
 async function start() {
   say();
   const shared = new URLSearchParams(location.search).get("r");
@@ -1041,6 +1052,10 @@ async function start() {
   if (!data.session) return login();
   try { await load(); }
   catch { return app.replaceChildren(el("h2", {}, "Couldn't load your recipes"), btn("Try again", start, "primary")); }
-  home();
+  const link = sharedLink();
+  if (!link) return home();
+  history.replaceState(null, "", location.pathname + location.search); // so a refresh doesn't import twice
+  add(link);
 }
+addEventListener("hashchange", () => sharedLink() && start());
 start();

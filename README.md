@@ -18,3 +18,14 @@
 
 ## 3. iPhone
 Open your Pages address in Safari, Share > Add to Home Screen, then sign in inside the app.
+
+## Add from the iPhone share menu
+
+In the Shortcuts app, make a shortcut and turn on "Show in Share Sheet" (in its ⓘ details). Add these actions:
+
+1. Get URLs from Shortcut Input
+2. URL Encode
+3. Text: `https://char-mac12.github.io/my-recipes/#add=` followed by the encoded text
+4. Open URLs (the Text)
+
+It opens in Safari, so sign in there the first time.
