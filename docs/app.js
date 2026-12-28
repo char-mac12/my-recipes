@@ -275,7 +275,7 @@ const stars = n => n ? "★".repeat(n) + "☆".repeat(5 - n) : "";
 function logForm(entry, done) {
   let rating = entry.rating || 0;
   const date = el("input", { type: "date", required: true, value: entry.cooked_on || today(), max: today() });
-  const note = el("textarea", { rows: 3, value: entry.note || "", placeholder: "e.g. needs more garlic" });
+  const note = el("textarea", { rows: 3, value: entry.note || "", placeholder: "e.g. made it for friends" });
   const picker = el("div", { className: "stars" });
   const drawStars = () => picker.replaceChildren(...[1, 2, 3, 4, 5].map(n => {
     const b = btn(n <= rating ? "★" : "☆", () => { rating = rating === n ? 0 : n; drawStars(); });
@@ -286,6 +286,8 @@ function logForm(entry, done) {
   const file = el("input", { type: "file", accept: "image/*" });
   const save = el("button", { className: "primary" }, "Save");
   const problem = el("p", { className: "problem", role: "alert" });
+  const recipe = recipes.find(x => x.id === entry.recipe_id); // gone if it was deleted
+  const tweaks = recipe && el("textarea", { rows: 3, value: recipe.tweaks || "", placeholder: "e.g. less chilli, 10 mins longer" });
   const d = modal(el("small", {}, entry.id ? "Edit diary entry" : "New diary entry"), el("h2", {}, entry.title),
     el("form", { onsubmit: async e => {
       e.preventDefault();
@@ -295,12 +297,33 @@ function logForm(entry, done) {
         if (file.files[0]) row.photo = await uploadPhoto(file.files[0]);
         ok(await (entry.id ? db.from("cook_log").update(row).eq("id", entry.id)
           : db.from("cook_log").insert({ ...row, recipe_id: entry.recipe_id, title: entry.title })));
+        if (recipe && tweaks.value.trim() !== (recipe.tweaks || "")) await saveTweaks(recipe, tweaks.value);
         if (entry.planId) ok(await db.from("meal_plan").delete().eq("id", entry.planId));
         await load(); d.close(); say("Saved to your diary"); done();
       } catch (err) { problem.textContent = friendly(err); save.disabled = false; }
-    } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "Note (optional)", note),
+    } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "About this time (optional)", note),
+      recipe && el("label", {}, "My tweaks for next time (saved on the recipe)", tweaks),
       el("label", {}, entry.photo ? "Replace your photo" : "Your photo (optional)", file),
       problem, el("div", { className: "row actions" }, btn("Cancel", () => d.close()), save)));
+}
+
+// things to do differently next time, pinned near the top of the recipe
+async function saveTweaks(r, text) {
+  ok(await db.from("recipes").update({ tweaks: text.trim() }).eq("id", r.id));
+  r.tweaks = text.trim();
+}
+
+function tweaksForm(r, done) {
+  const text = el("textarea", { rows: 5, value: r.tweaks || "", ariaLabel: "My tweaks", placeholder: "e.g. less chilli, 10 mins longer" });
+  const save = el("button", { className: "primary" }, "Save");
+  const problem = el("p", { className: "problem", role: "alert" });
+  const d = modal(el("small", {}, "My tweaks"), el("h2", {}, r.title),
+    el("form", { onsubmit: async e => {
+      e.preventDefault();
+      save.disabled = true;
+      try { await saveTweaks(r, text.value); d.close(); done(); }
+      catch (err) { problem.textContent = friendly(err); save.disabled = false; }
+    } }, text, problem, el("div", { className: "row actions" }, btn("Cancel", () => d.close()), save)));
 }
 
 const iso = d => d.toLocaleDateString("en-CA");
@@ -681,6 +704,8 @@ function view(r) {
       el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
     ...plan.filter(p => p.recipe_id === r.id && p.planned_on >= today()).slice(0, 1).map(p => el("p", { className: "hint" }, `Planned for ${niceDate(p.planned_on)}`)),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
+    r.tweaks ? el("div", { className: "tweaks" }, el("strong", {}, "My tweaks"), el("p", { className: "pre" }, r.tweaks), btn("Edit tweaks", () => tweaksForm(r, () => view(r))))
+      : el("p", {}, btn("+ Add a tweak", () => tweaksForm(r, () => view(r)))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
     ...recipeColumns(r),
     nutritionBox(r),

@@ -2,7 +2,7 @@
 
 ## 1. Supabase
 1. Create a project.
-2. SQL Editor: run all of `supabase/schema.sql`, then `supabase/diary.sql`, then `supabase/update2.sql`, then `supabase/update3.sql`, then `supabase/update4.sql`.
+2. SQL Editor: run all of `supabase/schema.sql`, then `supabase/diary.sql`, then `supabase/update2.sql`, then `supabase/update3.sql`, then `supabase/update4.sql`, then `supabase/update5.sql`.
 3. Authentication > Users > Add user (tick auto-confirm). This is the only way accounts get made.
 4. In the Authentication sign-in settings, turn OFF "Allow new users to sign up" and leave anonymous sign-ins off.
    Do this before you publish: there's no sign-up button, but this is what actually stops people.

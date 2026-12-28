@@ -139,3 +139,4 @@ canvas{cursor:pointer;-webkit-tap-highlight-color:transparent}
 .entry.planned{border-style:dashed;border-color:var(--accent);margin-top:12px}
 .planrow{display:flex;gap:12px;align-items:center}.planrow img{width:64px;height:64px;object-fit:cover;border-radius:10px}
 .coming{display:grid;gap:6px;margin-bottom:12px}.coming h3{margin:8px 0 0}.coming button{text-align:left}
+.tweaks{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:10px;padding:12px 14px;margin:12px 0}.tweaks p{margin:6px 0 10px}
