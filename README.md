@@ -6,11 +6,11 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 
 **App:** https://char-mac12.github.io/my-recipes/ (private accounts only, there's no sign-up)
 
-<p>
-  <img src="screenshots/login.png" width="240" alt="Sign in screen">
-  <img src="screenshots/recipe.png" width="240" alt="A recipe with cooking times, a serving scaler and ingredients">
-  <img src="screenshots/spin.png" width="240" alt="The spinning wheel that picks a recipe">
+<p align="center">
+  <img src="screenshots/demo.gif" width="360" alt="A tour of the app: importing a recipe from a link, searching by ingredient, changing servings, switching to UK units, spinning the wheel, planning a meal and the year in food">
 </p>
+
+<p align="center"><sub>Shown with made-up recipes.</sub></p>
 
 ## What it does
 
