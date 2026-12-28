@@ -503,9 +503,7 @@ async function sharedView(id) {
   const facts = [["Prep", r.prep_time], ["Cook", r.cook_time], ["Total", r.total_time], ["Serves", r.servings]].filter(f => f[1]);
   app.replaceChildren(...[el("h1", {}, r.title), save, r.image && picture(r, "hero"),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
-    el("div", { className: "columns" },
-      ingredientsSection(r),
-      el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
+    ...recipeColumns(r),
     /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page"))
   ].filter(Boolean));
 }
@@ -561,6 +559,70 @@ function scaleLine(line, factor) {
     });
 }
 
+// ---- UK units: changes only what's shown, never the saved recipe
+// grams in one US cup; liquids and anything not listed become ml. First match wins.
+const CUPS = [[/chocolate (chips|chunks)/, 170], [/(peanut|almond|cashew) butter/, 250], [/cream cheese|sour cream|yog(h)?urt|cr[eè]me fra/, 235],
+  [/milk|water|stock|broth|\boil\b|juice|wine|cream|vinegar|sauce|syrup|honey|passata|pur[eé]e/, 0],
+  [/icing sugar|powdered sugar|confectioner/, 120], [/brown sugar|muscovado/, 210], [/sugar(?! snap)/, 200],
+  [/almond flour|ground almond/, 95], [/corn ?flour|starch|tapioca/, 130], [/flour/, 125], [/\bbutter\b|margarine/, 225],
+  [/\boats?\b|oatmeal/, 90], [/cocoa|cacao/, 85], [/panko/, 60], [/breadcrumb/, 100], [/parmesan/, 90],
+  [/cheese|cheddar|mozzarella/, 110], [/cooked (\w+ )?rice/, 160], [/\brice\b/, 190], [/berr(y|ies)/, 150], [/lentil/, 190], [/quinoa/, 170], [/\bpeas\b/, 145],
+  [/coconut/, 85], [/chicken(?! (stock|broth))/, 140], [/almonds/, 140], [/walnut|pecan|\bnuts\b|cashew|hazelnut|peanut/, 120], [/raisin|sultana|currant/, 150]];
+const metric = (n, unit) => {
+  n = n < 30 ? Math.round(n) : n < 250 ? Math.round(n / 5) * 5 : Math.round(n / 10) * 10;
+  return n >= 1000 ? `${+(n / 1000).toFixed(2)}${unit === "g" ? "kg" : " litres"}` : n + unit;
+};
+const amounts = (words, flags = "gi") => new RegExp(`(?<![\\d/.,])(${NUM})(?:(\\s*(?:-|–|to)\\s*)(${NUM}))?\\s*(?:${words})(?![a-z])`, flags);
+const CUP = amounts("(?:(?:heaped|heaping|packed|level|rounded|scant)\\s+)?cups?\\b(?!\\s*-?\\s*(?:cake|muffin|tin|pan\\b))");
+const FLOZ = amounts("fl\\.?\\s*oz\\.?|fluid ounces?"), OZ = amounts("oz\\b\\.?|ounces?"), LB = amounts("lbs?\\b\\.?|pounds?");
+const STICK = amounts("sticks?(?:\\s*\\([^)]*\\))?(?=\\s+(?:of\\s+)?(?:(?:un)?salted\\s+)?butter)");
+const LB_OZ = new RegExp(`(?<![\\d/.,])(${NUM})\\s*(?:lbs?\\b\\.?|pounds?)\\s*(?:and\\s+)?(${NUM})\\s*(?:oz\\b\\.?|ounces?)`, "gi");
+const DEGREES = /(?<![\d.])(\d{2,3})(?:\s*(?:°|º|degrees?)\s*(?:F\b|Fahrenheit)|\s*(?:F\b|Fahrenheit)|\s*(?:°|º|degrees?)(?!\s*[CF]\b)(?![a-z]))/gi;
+function toUK(line) {
+  // "2-1/2" and "1 and 2/3" are one number, not a range
+  let out = line.replace(/(\d)(?:-| and )(?=(?:[1-9]\/[2-9]|[¼½¾⅓⅔⅛])(?!\d))/g, "$1 ").replace(DEGREES, (all, t) => {
+    const f = +t, saysF = /f/i.test(all);
+    // a bare "180 degrees" is already Celsius; lines that give both are left alone
+    if ((!saysF && f < 300) || /\d\s*(?:°|º|degrees?)?\s*C\b/.test(line)) return all;
+    if (f < 250) return `${Math.round((f - 32) * 5 / 9)}°C`;
+    const gas = Math.round((f - 250) / 25);
+    return `${Math.round((f - 32) * 5 / 90) * 10}°C` + (gas >= 1 && gas <= 9 ? ` (gas ${gas})` : "");
+  });
+  if (/\d\s*(?:g|kg|ml|l|grams?|litres?)\b/i.test(line)) return /°C/.test(out) && !/°C/.test(line) ? out : line; // already has a metric amount
+  const convert = (re, per, unit) => out = out.replace(re, (all, a, dash, b, at, whole) => {
+    let size = per, u = unit;
+    if (!size) {
+      const rest = whole.slice(at + all.length).split(/[,;.(]/)[0].toLowerCase();
+      size = CUPS.find(([word]) => word.test(rest))?.[1];
+      u = size ? "g" : "ml"; size ||= 240;
+    }
+    const low = metric(toNumber(a) * size, u);
+    return b ? low.replace(/[a-z ]+$/, "") + dash + metric(toNumber(b) * size, u) : low;
+  });
+  out = out.replace(LB_OZ, (all, lb, oz) => metric(toNumber(lb) * 453.6 + toNumber(oz) * 28.35, "g"));
+  convert(STICK, 113, "g"); convert(CUP, 0); convert(FLOZ, 29.6, "ml"); convert(OZ, 28.35, "g"); convert(LB, 453.6, "g");
+  return out === line.replace(/(\d)(?:-| and )(?=(?:[1-9]\/[2-9]|[¼½¾⅓⅔⅛])(?!\d))/g, "$1 ") ? line : out;
+}
+const unitChoice = {
+  get uk() { try { return localStorage.getItem("ukUnits") === "1"; } catch { return this.now; } },
+  set uk(on) { this.now = on; try { localStorage.setItem("ukUnits", on ? "1" : ""); } catch {} }
+};
+const shown = line => unitChoice.uk ? toUK(line) : line;
+
+// ingredients and method side by side, with the units switch above when it would change something
+function recipeColumns(r) {
+  const ingredients = ingredientsSection(r), method = tickList("ol", r.steps);
+  const redraw = () => {
+    ingredients.draw();
+    lines(r.steps).forEach((x, i) => method.children[i].textContent = shown(x));
+  };
+  const box = el("input", { type: "checkbox", checked: unitChoice.uk, onchange: () => { unitChoice.uk = box.checked; redraw(); } });
+  const differs = [...lines(r.ingredients), ...lines(r.steps)].some(x => toUK(x) !== x);
+  redraw();
+  return [differs && el("label", { className: "check" }, box, "UK units (g, ml, °C)"),
+    el("div", { className: "columns" }, ingredients, el("section", {}, el("h3", {}, "Method"), method))];
+}
+
 function ingredientsSection(r) {
   const base = parseInt(/\d+/.exec(r.servings || "")?.[0]) || 0;
   let serves = base, factor = 1;
@@ -569,7 +631,7 @@ function ingredientsSection(r) {
   const draw = () => {
     factor = base ? serves / base : factor;
     list.replaceChildren(...lines(r.ingredients).map((x, i) => el("li", { className: done.has(i) ? "done" : "",
-      onclick: e => { e.currentTarget.classList.toggle("done") ? done.add(i) : done.delete(i); } }, scaleLine(x, factor))));
+      onclick: e => { e.currentTarget.classList.toggle("done") ? done.add(i) : done.delete(i); } }, shown(scaleLine(x, factor)))));
     note.hidden = factor === 1;
     if (base) {
       const less = btn("−", () => { serves--; draw(); }), more = btn("+", () => { serves++; draw(); });
@@ -582,7 +644,7 @@ function ingredientsSection(r) {
     }
   };
   draw();
-  return el("section", {}, el("h3", {}, "Ingredients"), controls, note, list);
+  return Object.assign(el("section", {}, el("h3", {}, "Ingredients"), controls, note, list), { draw });
 }
 
 // ---- nutrition, per serving
@@ -620,9 +682,7 @@ function view(r) {
     ...plan.filter(p => p.recipe_id === r.id && p.planned_on >= today()).slice(0, 1).map(p => el("p", { className: "hint" }, `Planned for ${niceDate(p.planned_on)}`)),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
-    el("div", { className: "columns" },
-      ingredientsSection(r),
-      el("section", {}, el("h3", {}, "Method"), tickList("ol", r.steps))),
+    ...recipeColumns(r),
     nutritionBox(r),
     r.notes && el("h3", {}, "Notes"), el("p", { className: "pre" }, r.notes || ""),
     /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page")),
