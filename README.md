@@ -18,6 +18,7 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 - Import from a link, paste in text, or type it yourself
 - Send a page straight from the iPhone share menu ([set up](#add-from-the-iphone-share-menu))
 - Share a recipe with a link that works without an account
+- No photo? Use an emoji on a coloured background
 
 **Finding something to cook**
 - Search by several words at once, such as "lemon, chicken"

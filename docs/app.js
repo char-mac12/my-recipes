@@ -783,6 +783,49 @@ function timePicker(title, value, done) {
   hours.show(); mins.show();
 }
 
+// ---- emoji pictures: saved as a tiny drawing in the picture field, so they work everywhere a photo does
+const COLOURS = [["Yellow", "#ffe29a", "#ffc46b"], ["Orange", "#ffd0a1", "#ff9a62"], ["Red", "#ffb8a3", "#f2705f"], ["Pink", "#ffd3e0", "#f79ab8"],
+  ["Purple", "#e2d2f7", "#b596e3"], ["Blue", "#cfe6fb", "#8cbdec"], ["Green", "#dcf3c0", "#93cd88"], ["Cream", "#f7ecdc", "#e2cba8"]];
+const FOODS = ["🍝", "🍛", "🍜", "🍲", "🥗", "🍕", "🌮", "🍔", "🍗", "🐟", "🥞", "🍰", "🍪", "🍞", "🍓", "🍹"];
+const emojiPicture = (emoji, [, a, b]) => "data:image/svg+xml," + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="450"><linearGradient id="g" x2="1" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient><rect width="600" height="450" fill="url(#g)"/><text x="300" y="306" font-size="230" text-anchor="middle">${emoji}</text></svg>`);
+// the emoji and colour back out of a saved picture, or null if it's a photo
+function readEmojiPicture(image) {
+  if (!image?.startsWith("data:image/svg+xml,")) return null;
+  const [, a, emoji] = /stop-color="(#\w+)".*>([^<]+)<\/text>/.exec(decodeURIComponent(image)) || [];
+  return emoji ? { emoji, colour: COLOURS.find(c => c[1] === a) || COLOURS[0] } : null;
+}
+// the last emoji typed, keeping ones made of several parts in one piece
+const lastEmoji = text => [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)]
+  .map(x => x.segment).filter(x => /\p{Extended_Pictographic}|\p{Regional_Indicator}{2}/u.test(x)).pop() || "";
+
+function emojiForm(image, use) {
+  let { emoji, colour } = readEmojiPicture(image) || { emoji: "🍝", colour: COLOURS[0] };
+  const preview = el("img", { className: "emojipreview", alt: "Preview" });
+  const foods = el("div", { className: "emojis" }), colours = el("div", { className: "swatches" });
+  const hint = el("small", { className: "hint", role: "status" });
+  const own = el("input", { placeholder: "Tap here for your emoji keyboard", autocomplete: "off", oninput: () => {
+    const found = lastEmoji(own.value);
+    hint.textContent = own.value && !found ? "That's not an emoji. Try your emoji keyboard." : "";
+    if (found) { own.value = emoji = found; draw(); }
+  } });
+  const draw = () => {
+    preview.src = emojiPicture(emoji, colour);
+    foods.replaceChildren(...FOODS.map(x => {
+      const b = btn(x, () => { emoji = x; own.value = hint.textContent = ""; draw(); }, x === emoji ? "on" : "");
+      b.ariaPressed = String(x === emoji); return b;
+    }));
+    colours.replaceChildren(...COLOURS.map(c => {
+      const b = btn("", () => { colour = c; draw(); }, c === colour ? "on" : "");
+      b.style.background = `linear-gradient(135deg, ${c[1]}, ${c[2]})`; b.ariaLabel = c[0]; b.ariaPressed = String(c === colour); return b;
+    }));
+  };
+  draw();
+  const d = modal(el("h2", {}, "Use an emoji"), preview, foods, el("label", {}, "Or any other emoji", own), hint,
+    el("p", {}, "Background"), colours,
+    el("div", { className: "row actions" }, btn("Cancel", () => d.close()), btn("Use this", () => { use(emojiPicture(emoji, colour)); d.close(); }, "primary")));
+}
+
 function edit(r) {
   const inputs = {};
   const field = (key, label, tag = "input", props = {}) =>
@@ -801,8 +844,13 @@ function edit(r) {
   const file = el("input", { type: "file", accept: "image/*" });
   let image = r.image || ""; // keeps the picture an import or earlier save gave it
   const current = el("div");
-  if (image) current.append(el("img", { className: "thumb", src: image, alt: "Current picture", referrerPolicy: "no-referrer" }),
-    btn("Remove picture", () => { image = ""; current.replaceChildren(); }));
+  const drawPicture = () => {
+    const src = file.files[0] ? URL.createObjectURL(file.files[0]) : image;
+    current.replaceChildren(...src ? [el("img", { className: "thumb", src, alt: "Current picture", referrerPolicy: "no-referrer" }),
+      btn("Remove picture", () => { image = file.value = ""; changed = true; drawPicture(); })] : []);
+  };
+  file.onchange = drawPicture;
+  drawPicture();
   const save = el("button", { className: "primary" }, "Save");
   let changed = false; // so a stray tap on close doesn't throw typing away
   const cancel = () => {
@@ -823,7 +871,9 @@ function edit(r) {
     } catch (err) { say(friendly(err)); save.disabled = false; }
   } },
     field("title", "Title", "input", { required: true }),
-    current, el("label", {}, image ? "Change picture" : "Picture", file),
+    el("p", {}, "Picture"), current,
+    el("label", {}, "Upload a photo", file),
+    btn("🍝 Use an emoji instead", () => emojiForm(image, x => { image = x; file.value = ""; changed = true; drawPicture(); })),
     field("source_url", "Source link", "input", { type: "url" }),
     field("servings", "Servings"), timeField("prep_time", "Prep time"), timeField("cook_time", "Cook time"), timeField("total_time", "Total time"),
     el("p", {}, "Categories"), boxes, btn("+ New category", async () => { const c = await categoryForm(); if (c) { chosen.add(c.id); drawBoxes(); } }),
