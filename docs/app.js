@@ -1,7 +1,9 @@
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const app = document.getElementById("app"), nav = document.getElementById("nav");
-let recipes = [], categories = [], log = [], wakeLock = null;
-const filter = { q: "", cat: "all", sort: "new", picked: new Set() };
+let recipes = [], categories = [], log = [], plan = [], wakeLock = null;
+const newSearch = () => ({ terms: [], text: "", any: false });
+const filter = { search: newSearch(), cat: "all", sort: "new", picked: new Set() };
+const spinSearch = newSearch(); // the wheel keeps its own words
 
 function el(tag, props = {}, ...kids) {
   const e = Object.assign(document.createElement(tag), props);
@@ -75,6 +77,9 @@ async function load() {
   const { data, error } = await db.from("cook_log").select("*").order("cooked_on", { ascending: false }).order("created_at", { ascending: false });
   log = data || [];
   if (error) say("Diary isn't set up yet: run supabase/diary.sql");
+  const planned = await db.from("meal_plan").select("*").order("planned_on").order("created_at");
+  plan = planned.data || [];
+  if (planned.error) say("Meal planning isn't set up yet: run supabase/update4.sql");
 }
 
 function login() {
@@ -159,6 +164,54 @@ function chips(current, pick) {
       btn(c.name + " ✕", () => { filter.picked.delete(c.id); pick(current); }, "chip"))));
 }
 
+// looks in the name, ingredients and category names
+function matchesSearch(r, state) {
+  const words = [...state.terms, state.text].map(w => w.trim().toLowerCase()).filter(Boolean);
+  if (!words.length) return true;
+  const hay = [r.title, r.ingredients, ...categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name)].join("\n").toLowerCase();
+  return state.any ? words.some(w => hay.includes(w)) : words.every(w => hay.includes(w));
+}
+
+// a search box where Enter or a comma turns a word into a tag
+function wordSearch(state, onchange) {
+  const input = el("input", { type: "search", ariaLabel: "Search", value: state.text, enterKeyHint: "enter" });
+  const clear = btn("✕", () => { state.terms = []; state.text = input.value = ""; update(); input.focus(); }, "clear");
+  clear.ariaLabel = "Clear search";
+  const tags = el("div", { className: "row" }), help = el("small", { className: "hint" });
+  const add = words => {
+    for (const w of words.map(w => w.trim()).filter(Boolean))
+      if (!state.terms.some(t => t.toLowerCase() === w.toLowerCase())) state.terms.push(w);
+  };
+  const mode = (any, text) => {
+    const b = btn(text, () => { state.any = any; update(); }, "chip" + (state.any === any ? " on" : ""));
+    b.ariaPressed = String(state.any === any);
+    return b;
+  };
+  function update() {
+    clear.hidden = !state.terms.length && !state.text;
+    input.placeholder = state.terms.length ? "Add another word" : "Search, e.g. lemon, chicken";
+    tags.replaceChildren(...state.terms.map(t => {
+      const b = btn(t + " ✕", () => { state.terms = state.terms.filter(x => x !== t); update(); }, "chip tag");
+      b.ariaLabel = `Remove ${t}`;
+      return b;
+    }), ...(state.terms.length > 1 ? [el("span", { className: "match" }, "Match ", mode(false, "all words"), mode(true, "any word"))] : []));
+    tags.hidden = !state.terms.length;
+    help.textContent = state.text ? "Press Enter or type a comma to add another word" : "";
+    onchange();
+  }
+  input.oninput = () => {
+    const parts = input.value.split(",");
+    state.text = parts.pop();
+    if (parts.length) { add(parts); input.value = state.text = state.text.trimStart(); }
+    update();
+  };
+  input.onkeydown = e => {
+    if (e.key === "Enter") { e.preventDefault(); add([input.value]); state.text = input.value = ""; update(); }
+  };
+  update();
+  return el("div", null, el("div", { className: "search" }, input, clear), help, tags);
+}
+
 function home() {
   const grid = el("div", { className: "grid" });
   const sorts = {
@@ -170,7 +223,7 @@ function home() {
   };
   const draw = () => {
     const found = recipes
-      .filter(r => inCategory(r, filter.cat) && matchesPicked(r) && (r.title + " " + r.ingredients).toLowerCase().includes(filter.q.toLowerCase()))
+      .filter(r => inCategory(r, filter.cat) && matchesPicked(r) && matchesSearch(r, filter.search))
       .sort(sorts[filter.sort]);
     grid.replaceChildren(...found.map(r => el("div", { className: "card", onclick: () => view(r) },
       picture(r, "pic"),
@@ -183,15 +236,9 @@ function home() {
     ...[["new", "Recently saved"], ["old", "Oldest saved"], ["az", "A to Z"], ["za", "Z to A"], ["quick", "Quickest"]]
       .map(([value, text]) => el("option", { value }, text)));
   sort.value = filter.sort;
-  const search = el("input", { type: "search", placeholder: "Search name or ingredient", ariaLabel: "Search", value: filter.q,
-    oninput: () => { filter.q = search.value; clear.hidden = !search.value; draw(); } });
-  const clear = btn("✕", () => { search.value = filter.q = ""; clear.hidden = true; draw(); search.focus(); }, "clear");
-  clear.ariaLabel = "Clear search"; clear.hidden = !filter.q;
-  const searchBox = el("div", { className: "search" }, search, clear);
   page("home", el("h1", {}, "My Recipes"),
-    searchBox,
+    wordSearch(filter.search, () => draw()),
     chips(filter.cat, id => { filter.cat = id; home(); }), sort, grid);
-  draw();
   listScreen = home;
 }
 
@@ -248,6 +295,7 @@ function logForm(entry, done) {
         if (file.files[0]) row.photo = await uploadPhoto(file.files[0]);
         ok(await (entry.id ? db.from("cook_log").update(row).eq("id", entry.id)
           : db.from("cook_log").insert({ ...row, recipe_id: entry.recipe_id, title: entry.title })));
+        if (entry.planId) ok(await db.from("meal_plan").delete().eq("id", entry.planId));
         await load(); d.close(); say("Saved to your diary"); done();
       } catch (err) { problem.textContent = friendly(err); save.disabled = false; }
     } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "Note (optional)", note),
@@ -259,6 +307,47 @@ const iso = d => d.toLocaleDateString("en-CA");
 const diaryState = { mode: "list", month: null, day: null };
 // redraw without jumping back to the top
 const redrawDiary = () => { const y = scrollY; diary(); scrollTo(0, y); };
+
+const addDays = n => iso(new Date(Date.now() + n * 864e5));
+
+async function savePlan(row, id) {
+  ok(await (id ? db.from("meal_plan").update(row).eq("id", id) : db.from("meal_plan").insert(row)));
+  await load();
+}
+
+// pick a date for a recipe, or move something already planned
+function planForm(item, done) {
+  const existing = item.planned_on ? item : null;
+  const date = el("input", { type: "date", required: true, min: today(), value: existing?.planned_on || addDays(1) });
+  const save = el("button", { className: "primary" }, "Save");
+  const d = modal(el("small", {}, existing ? "Move meal" : "Plan a meal"), el("h2", {}, item.title),
+    el("form", { onsubmit: async e => {
+      e.preventDefault();
+      save.disabled = true;
+      try {
+        await savePlan(existing ? { planned_on: date.value } : { recipe_id: item.id, title: item.title, planned_on: date.value }, existing?.id);
+        d.close(); say(`Planned for ${niceDate(date.value)}`); done();
+      } catch { save.disabled = false; }
+    } }, el("label", {}, "Day", date), el("div", { className: "row actions" }, btn("Cancel", () => d.close()), save)));
+}
+
+function planCard(p) {
+  const r = recipes.find(r => r.id === p.recipe_id);
+  return el("article", { className: "entry planned" },
+    el("div", { className: "planrow" }, r?.image && el("img", { src: r.image, alt: "", referrerPolicy: "no-referrer" }),
+      el("div", null, el("small", {}, "Planned"), el("h3", {}, p.title))),
+    el("div", { className: "row" }, r && btn("Recipe", () => view(r)),
+      p.planned_on <= today() && btn("I made this", () => logForm({ recipe_id: p.recipe_id, title: p.title, cooked_on: p.planned_on, planId: p.id }, redrawDiary), "primary"),
+      btn("Move", () => planForm(p, redrawDiary)),
+      btn("Remove", async () => { ok(await db.from("meal_plan").delete().eq("id", p.id)); await load(); redrawDiary(); })));
+}
+
+function comingUp() {
+  const next = plan.filter(p => p.planned_on >= today()).slice(0, 5);
+  return next.length > 0 && el("section", { className: "coming" }, el("h3", {}, "Coming up"),
+    ...next.map(p => btn(`${niceDate(p.planned_on).replace(/ \d{4}$/, "")} · ${p.title}`,
+      () => { diaryState.mode = "calendar"; diaryState.day = p.planned_on; diaryState.month = p.planned_on.slice(0, 7); diary(); })));
+}
 
 function entryCard(x, showDate = true) {
   const r = recipes.find(r => r.id === x.recipe_id);
@@ -277,10 +366,14 @@ function entryCard(x, showDate = true) {
 }
 
 // choose what you cooked, then fill in the usual diary box
-function pickRecipe(day) {
+function pickRecipe(day, planning = false) {
   const results = el("div", { className: "picklist" });
   const search = el("input", { type: "search", placeholder: "Search your recipes", ariaLabel: "Search your recipes", oninput: () => draw() });
-  const choose = (recipe_id, title) => { d.close(); logForm({ recipe_id, title, cooked_on: day }, redrawDiary); };
+  const choose = async (recipe_id, title) => {
+    d.close();
+    if (!planning) return logForm({ recipe_id, title, cooked_on: day }, redrawDiary);
+    await savePlan({ recipe_id, title, planned_on: day }); redrawDiary();
+  };
   const draw = () => {
     const q = search.value.trim().toLowerCase();
     // with nothing typed, offer what you've cooked recently, then your favourites
@@ -291,7 +384,7 @@ function pickRecipe(day) {
       ...found.slice(0, q ? 30 : 8).map(r => btn(r.title, () => choose(r.id, r.title))),
       ...(q ? [btn(`+ Add “${search.value.trim()}” without a recipe`, () => choose(null, search.value.trim()), "plain")] : []));
   };
-  const d = modal(el("small", {}, niceDate(day)), el("h2", {}, "What did you make?"), search, results,
+  const d = modal(el("small", {}, niceDate(day)), el("h2", {}, planning ? "What are you planning?" : "What did you make?"), search, results,
     el("div", { className: "row actions" }, btn("Cancel", () => d.close())));
   draw();
 }
@@ -312,28 +405,32 @@ function calendar() {
     };
     const previous = btn("‹", () => goTo(-1)), next = btn("›", () => goTo(1));
     previous.ariaLabel = "Previous month"; next.ariaLabel = "Next month";
-    next.disabled = diaryState.month >= now.slice(0, 7);
+    next.disabled = diaryState.month >= addDays(365).slice(0, 7);
     const cells = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => el("small", {}, d));
     for (let i = 0; i < (first.getDay() + 6) % 7; i++) cells.push(el("span"));
     for (let n = 1; n <= length; n++) {
       const day = `${diaryState.month}-${String(n).padStart(2, "0")}`;
       const count = log.filter(x => x.cooked_on === day).length;
+      const meals = plan.filter(p => p.planned_on === day).length;
       const cell = btn(String(n), () => { diaryState.day = day; draw(); },
-        "day" + (count ? " has" : "") + (day === now ? " today" : "") + (day === diaryState.day ? " on" : ""));
-      cell.ariaLabel = niceDate(day) + (count ? `, ${count} logged` : "");
-      cell.disabled = day > now;
+        "day" + (count ? " has" : meals ? " meal" : "") + (day === now ? " today" : "") + (day === diaryState.day ? " on" : ""));
+      cell.ariaLabel = niceDate(day) + (count ? `, ${count} made` : "") + (meals ? `, ${meals} planned` : "");
       cells.push(cell);
     }
     const entries = log.filter(x => x.cooked_on === diaryState.day);
+    const meals = plan.filter(p => p.planned_on === diaryState.day);
     box.replaceChildren(
       el("div", null,
         el("div", { className: "calhead" }, previous, el("strong", {}, first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })), next),
         el("div", { className: "cal" }, ...cells),
+        el("p", { className: "key" }, el("span", { className: "dot" }), "Made", el("span", { className: "dot ring" }), "Planned"),
         diaryState.day !== now && btn("Go to today", () => { diaryState.day = now; diaryState.month = now.slice(0, 7); draw(); })),
       el("div", { className: "dayview" }, el("h3", {}, diaryState.day === now ? "Today" : niceDate(diaryState.day)),
-        btn(entries.length ? "+ Add another" : "+ Add what you made", () => pickRecipe(diaryState.day), "primary"),
-        !entries.length && el("p", {}, "Nothing logged."),
-        ...entries.map(x => entryCard(x, false))));
+        el("div", { className: "row" },
+          diaryState.day <= now && btn("+ Add what you made", () => pickRecipe(diaryState.day), "primary"),
+          diaryState.day >= now && btn("+ Plan a meal", () => pickRecipe(diaryState.day, true), diaryState.day > now ? "primary" : "")),
+        !entries.length && !meals.length && el("p", {}, diaryState.day > now ? "Nothing planned yet." : "Nothing here yet."),
+        ...meals.map(planCard), ...entries.map(x => entryCard(x, false))));
   };
   draw();
   return box;
@@ -345,6 +442,7 @@ function diary() {
     el("div", { className: "row spread" }, el("div", { className: "row" }, tab("list", "List"), tab("calendar", "Calendar")),
       log.length > 0 && btn("✨ Your year in food", () => wrapped())),
     ...(diaryState.mode === "calendar" ? [calendar()] : [
+      comingUp(),
       !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
       el("div", { className: "entries" }, ...log.map(x => entryCard(x)))]));
   listScreen = diary;
@@ -517,7 +615,9 @@ function view(r) {
         ? [btn("✓ Logged today · Edit", () => logForm(made.find(x => x.cooked_on === today()), () => view(r)), "logged"),
            btn("+ Add another date", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)))]
         : [btn("I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "primary")]),
+      btn("📅 Plan", () => planForm(r, () => view(r))),
       el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
+    ...plan.filter(p => p.recipe_id === r.id && p.planned_on >= today()).slice(0, 1).map(p => el("p", { className: "hint" }, `Planned for ${niceDate(p.planned_on)}`)),
     el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
     "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
     el("div", { className: "columns" },
@@ -745,14 +845,10 @@ function add() {
 const spinOptions = { fresh: false, quick: false };
 function wheel(cat = "all") {
   const cutoff = new Date(Date.now() - 14 * 864e5).toLocaleDateString("en-CA");
-  const pool = recipes.filter(r => inCategory(r, cat) && matchesPicked(r)
-    && !(spinOptions.fresh && log.some(x => x.recipe_id === r.id && x.cooked_on > cutoff))
-    && !(spinOptions.quick && minutes(r.total_time) > 30));
+  let pool = [], shown = [], angle = 0, spinning = false;
   const option = (key, text) => el("label", { className: "check" },
-    el("input", { type: "checkbox", checked: spinOptions[key], onchange: e => { spinOptions[key] = e.target.checked; wheel(cat); } }), text);
+    el("input", { type: "checkbox", checked: spinOptions[key], onchange: e => { spinOptions[key] = e.target.checked; refresh(); } }), text);
   const canvas = el("canvas", { width: 680, height: 680 });
-  // show up to 16 slices; every recipe in the category still has an equal chance
-  let shown = [...pool].sort(() => Math.random() - 0.5).slice(0, 16), angle = 0;
   const draw = () => {
     const g = canvas.getContext("2d"), n = shown.length || 1, a = 2 * Math.PI / n;
     g.clearRect(0, 0, 680, 680);
@@ -767,7 +863,7 @@ function wheel(cat = "all") {
     }
   };
   const spin = btn("Spin", () => {
-    spin.disabled = true;
+    spin.disabled = spinning = true;
     const winner = pool[Math.floor(Math.random() * pool.length)];
     if (!shown.includes(winner)) shown[Math.floor(Math.random() * shown.length)] = winner;
     draw();
@@ -775,27 +871,38 @@ function wheel(cat = "all") {
     angle += 1800 + ((target - angle) % 360 + 360) % 360;
     canvas.style.transform = `rotate(${angle}deg)`;
     setTimeout(() => {
-      spin.disabled = false;
+      spinning = false;
+      spin.disabled = !pool.length;
       if (!canvas.isConnected) return; // they left this screen
       const d = modal(
         el("p", {}, "🎉 Tonight you're making"), el("h2", {}, winner.title),
         winner.image && picture(winner, "hero"),
         el("div", { className: "row center" }, btn("Open recipe", () => view(winner), "primary"),
+          btn("Plan for later", () => planForm(winner, () => {})),
           btn("Spin again", () => { d.close(); spin.click(); })));
     }, 4100);
   }, "primary");
-  spin.disabled = !pool.length;
   canvas.onclick = () => spin.click(); // does nothing while the button is disabled
   canvas.ariaHidden = "true"; // the Spin button is the keyboard and screen reader route
-  page("wheel", el("h1", {}, "What shall we cook?"), chips(cat, wheel),
-    el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")),
-    el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
-    !pool.length && el("p", {}, "Nothing matches. Try another category or untick an option."));
-  draw();
+  const count = el("p", { className: "hint", role: "status" });
+  // show up to 16 slices; every matching recipe still has an equal chance
+  function refresh() {
+    pool = recipes.filter(r => inCategory(r, cat) && matchesPicked(r) && matchesSearch(r, spinSearch)
+      && !(spinOptions.fresh && log.some(x => x.recipe_id === r.id && x.cooked_on > cutoff))
+      && !(spinOptions.quick && minutes(r.total_time) > 30));
+    count.textContent = pool.length ? `${pool.length} recipe${pool.length === 1 ? "" : "s"} on the wheel` : "Nothing matches. Try removing a word or a filter.";
+    if (spinning) return;
+    shown = [...pool].sort(() => Math.random() - 0.5).slice(0, 16);
+    spin.disabled = !pool.length;
+    draw();
+  }
+  page("wheel", el("h1", {}, "What shall we cook?"), wordSearch(spinSearch, refresh), chips(cat, wheel),
+    count, el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
+    el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")));
 }
 
 async function backup() {
-  const file = new File([JSON.stringify({ categories, recipes, diary: log }, null, 2)], "my-recipes-backup.json", { type: "application/json" });
+  const file = new File([JSON.stringify({ categories, recipes, diary: log, plan }, null, 2)], "my-recipes-backup.json", { type: "application/json" });
   // phones and tablets get the share sheet; computers get a normal download
   if (matchMedia("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
     try { return await navigator.share({ files: [file] }); }
@@ -833,7 +940,7 @@ function settings() {
         }));
     }),
     el("h3", {}, "Your data"), btn("Download backup", backup),
-    el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; login(); }));
+    el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; plan = []; login(); }));
 }
 
 nav.onclick = e => {
