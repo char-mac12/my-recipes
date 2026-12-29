@@ -1,0 +1,10 @@
+# Personal recipe data (this repo is public)
+recipebox-export*.json
+my-recipes-backup*.json
+
+# Secrets
+.env
+.env.*
+
+# Mac folder files
+.DS_Store
