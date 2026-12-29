@@ -667,6 +667,7 @@ function ingredientsSection(r) {
     }
   };
   draw();
+  cookLink = { factor: () => factor, done, redraw: draw }; // cooking mode uses the same scale and ticks
   return Object.assign(el("section", {}, el("h3", {}, "Ingredients"), controls, note, list), { draw });
 }
 
@@ -676,6 +677,234 @@ function nutritionBox(r) {
   const known = NUTRIENTS.filter(([k]) => r.nutrition?.[k]);
   return known.length > 0 && el("details", {}, el("summary", {}, "Nutrition per serving"),
     el("div", { className: "facts" }, ...known.map(([k, name]) => el("div", {}, el("small", {}, name), r.nutrition[k]))));
+}
+
+// ---- cooking mode: one step at a time, with timers
+let cookLink = null;
+const ICON = {
+  close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>',
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l12 8-12 8z"/></svg>',
+  timer: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>',
+  done: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+};
+const iconBtn = (icon, label, onclick, cls = "round") =>
+  Object.assign(el("button", { type: "button", className: cls + " icon", onclick, innerHTML: ICON[icon] }), { ariaLabel: label });
+
+// times written in a step: "10 minutes", "35-40 mins" (uses 35), "1 hour 30 mins", "half an hour"
+const DURATION = new RegExp(`(?<![\\w.,/])(half an?|an?|one|${NUM})(?:\\s*(?:-|–|to)\\s*(${NUM}))?[\\s-]*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\\b(?:,?\\s*(?:and\\s*)?(${NUM})\\s*(minutes?|mins?|seconds?|secs?)\\b)?`, "gi");
+function timesIn(text) {
+  const found = [];
+  for (const [all, n, , unit, extra, extraUnit] of text.matchAll(DURATION)) {
+    const word = n.toLowerCase(), per = /^h/i.test(unit) ? 3600 : /^m/i.test(unit) ? 60 : 1;
+    let secs = (word.startsWith("half") ? .5 : /^(an?|one)$/.test(word) ? 1 : toNumber(n)) * per;
+    const extraPer = extraUnit && (/^m/i.test(extraUnit) ? 60 : 1);
+    if (extra && extraPer < per) secs += toNumber(extra) * extraPer; // "1 hour 30 mins", "6 minutes 30 seconds"
+    secs = Math.round(secs);
+    if (secs >= 5 && secs <= 86400 && !found.some(f => f.secs === secs)) found.push({ secs, text: all });
+  }
+  return found.slice(0, 3);
+}
+const howLong = s => [Math.floor(s / 3600) && Math.floor(s / 3600) + " hr", Math.floor(s % 3600 / 60) && Math.floor(s % 3600 / 60) + " min", s % 60 && s % 60 + " sec"].filter(Boolean).join(" ");
+const clock = s => {
+  s = Math.max(0, Math.ceil(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), pad = n => String(n).padStart(2, "0");
+  return (h ? `${h}:${pad(m)}` : m) + ":" + pad(s % 60);
+};
+// a short name for a timer: the step's first real word, e.g. "Bake", "Simmer"
+const NOT_A_NAME = /^(then|now|meanwhile|while|when|once|after|and|next|finally|in|for|the|to|it|this|you)$/i;
+function timerName(step) {
+  const word = (step.match(/[a-z]+/gi) || []).slice(0, 4).find(w => !NOT_A_NAME.test(w));
+  return word ? word[0].toUpperCase() + word.slice(1).toLowerCase() : "Timer";
+}
+
+// which ingredients a step mentions, matched on their name ("225g caster sugar" → "caster sugar", or just "sugar")
+const FILLER = /\b(large|small|medium|fresh|freshly|dried|ground|finely|roughly|thinly|chopped|diced|sliced|minced|grated|crushed|softened|melted|beaten|peeled|whole|ripe|cold|warm|unsalted|salted|extra|virgin|heaped|level|of|the|a|an|tbsp|tsp|tablespoons?|teaspoons?|cups?|g|kg|ml|l|oz|lbs?|pinch|handful|bunch|packs?|bags?|x)\b/gi;
+const CONTAINER = /^(cloves?|tins?|cans?|slices?|sprigs?|leaves|fillets?|breasts?|thighs?|stalks?|sticks?|bulbs?|heads?|jars?)$/i;
+const stem = w => w.toLowerCase().replace(/(oes|ches|shes|sses)$/, m => m.slice(0, -2)).replace(/([^s])s$/, "$1");
+function ingredientNames(line) {
+  if (/:\s*$/.test(line)) return []; // a heading such as "For the drizzle:"
+  const [first, ...rest] = line.replace(QUANTITY, "").replace(/\([^)]*\)/g, " ").split(/[,;]/);
+  const name = first.replace(/\d+\S*/g, " ").replace(FILLER, " ");
+  const detail = (rest.join(" ").toLowerCase().match(/[a-z]{4,}/g) || []).filter(w => !/^(and|into|then|plus|about|room|temperature)$/.test(w));
+  return name.split(/\s+(?:and|or|&)\s+|\//i).map(part => {
+    const words = part.match(/[a-zà-ÿ]+/gi) || [];
+    let head = words.at(-1) || "";
+    if (CONTAINER.test(head) && words.length > 1) head = words.at(-2);
+    return { phrase: words.join(" ").toLowerCase(), head: stem(head), detail };
+  }).filter(n => n.head.length >= 3);
+}
+function ingredientsUsed(step, names) {
+  const text = step.toLowerCase(), all = text.match(/[a-zà-ÿ]+/g) || [];
+  const words = new Set(all.map(stem)), starts = new Set(all.map(w => w.slice(0, 4)));
+  // "caster sugar" named in full rules out the other sugars
+  const byPhrase = names.map(parts => parts.some(p => p.phrase.includes(" ") && text.includes(p.phrase)));
+  const claimed = new Set(names.flatMap((parts, i) => byPhrase[i] ? parts.map(p => p.head) : []));
+  const byHead = names.map((parts, i) => !byPhrase[i] && parts.some(p => words.has(p.head) && !claimed.has(p.head)));
+  // two "lemon" lines: keep the one whose ", zested" or ", juiced" fits the step ("lemon juice")
+  const fits = i => names[i].some(p => p.detail.some(w => starts.has(w.slice(0, 4))));
+  const keep = (i) => {
+    if (!byHead[i]) return byPhrase[i];
+    const rivals = names.flatMap((parts, j) => byHead[j] && parts.some(p => names[i].some(q => q.head === p.head)) ? [j] : []);
+    return rivals.length < 2 || !rivals.some(fits) || fits(i);
+  };
+  return names.flatMap((parts, i) => keep(i) ? [i] : []);
+}
+
+function cookMode(r) {
+  const steps = lines(r.steps).map(s => s.replace(/^(?:step\s*)?\d+\s*(?:[.)]|:)(?!\d)\s*/i, ""));
+  const ingredients = lines(r.ingredients), names = ingredients.map(ingredientNames);
+  const used = steps.map(s => ingredientsUsed(s, names));
+  const link = cookLink || { factor: () => 1, done: new Set(), redraw() {} };
+  const amount = i => shown(scaleLine(ingredients[i], link.factor()));
+  const timers = []; // { name, step, secs, end, left (when paused), row, time }
+  let at = 0, lock = null, audio = null;
+
+  const head = el("div", { className: "cookhead" }), bar = el("div", { className: "progress" });
+  const timerList = el("div", { className: "timers" }), body = el("div", { className: "stepbody" });
+  const footer = el("div", { className: "cooknav" });
+  const d = el("dialog", { className: "cook", ariaLabel: `Cooking ${r.title}` }, el("div", {}, head, bar, timerList, body, footer));
+
+  const keepAwake = async () => {
+    try { if ("wakeLock" in navigator && !document.hidden) lock = await navigator.wakeLock.request("screen"); } catch {}
+  };
+  const go = n => { at = Math.max(0, Math.min(steps.length, n)); draw(); };
+
+  function draw() {
+    const finished = at === steps.length;
+    head.replaceChildren(iconBtn("close", "Leave cooking mode", () => leave()),
+      el("div", {}, el("small", {}, r.title), el("strong", {}, finished ? "All steps done" : `Step ${at + 1} of ${steps.length}`)));
+    bar.replaceChildren(...steps.map((s, i) => el("i", { className: i < at || finished || i === at ? "on" : "" })));
+    if (finished) {
+      body.replaceChildren(el("div", { className: "donebox" },
+        el("span", { className: "bigtick icon", innerHTML: ICON.done }),
+        el("h2", {}, "That's it, enjoy!"),
+        el("p", {}, "Log it in your diary with a photo and rating, or note anything you'd change next time.")));
+      footer.replaceChildren(btn("‹ Back", () => go(at - 1)),
+        btn("Add tweak", () => { leave(true); tweaksForm(r, () => view(r)); }),
+        btn("I made this", () => { leave(true); logForm({ recipe_id: r.id, title: r.title }, () => view(r)); }, "primary"));
+      return;
+    }
+    const step = steps[at], times = timesIn(step);
+    const uses = used[at];
+    body.replaceChildren(el("div", {},
+      el("p", { className: "steptext" }, shown(step)),
+      ...times.map(t => {
+        const running = timers.some(x => x.step === at && x.secs === t.secs);
+        const b = el("button", { type: "button", className: "starttimer", disabled: running,
+          onclick: () => { startTimer(timerName(step), at, t.secs); draw(); } });
+        b.append(el("span", { className: "icon", innerHTML: ICON.timer }), running ? "Timer running" : `Start ${howLong(t.secs)} timer`);
+        return b;
+      }),
+      uses.length > 0 && el("div", { className: "uses" }, el("small", {}, "For this step"),
+        ...uses.map(i => {
+          const others = used.flatMap((u, s) => s !== at && u.includes(i) ? [s + 1] : []);
+          return el("p", {}, amount(i), others.length > 0 && el("em", {}, ` · also in step${others.length > 1 ? "s" : ""} ${others.join(", ")}`));
+        }))),
+      ...(at === 0 ? [el("p", { className: "hint" }, "Swipe or tap to move between steps")] : []));
+    body.scrollTop = 0;
+    footer.replaceChildren(btn("‹ Back", () => go(at - 1)), btn("Ingredients", ingredientSheet), btn("Next ›", () => go(at + 1), "primary"));
+    footer.firstChild.disabled = at === 0;
+  }
+
+  // ---- timers
+  function startTimer(name, step, secs) {
+    try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {} // must start from a tap on iPhone
+    const t = { name, step, secs, end: Date.now() + secs * 1000, left: 0 };
+    t.time = el("strong", {}, clock(secs));
+    const pause = iconBtn("pause", `Pause ${name} timer`, () => {
+      if (t.left) { t.end = Date.now() + t.left; t.left = 0; } else t.left = t.end - Date.now();
+      pause.innerHTML = ICON[t.left ? "play" : "pause"];
+      pause.ariaLabel = `${t.left ? "Resume" : "Pause"} ${name} timer`;
+      t.row.classList.toggle("paused", !!t.left);
+    });
+    t.row = el("div", { className: "timer" },
+      el("button", { type: "button", className: "jump", onclick: () => go(step), ariaLabel: `Go to step ${step + 1}` },
+        el("small", {}, `Step ${step + 1} · ${name}`), t.time),
+      pause, iconBtn("close", `Cancel ${name} timer`, () => { stopTimer(t); draw(); }));
+    timers.push(t);
+    timerList.append(t.row);
+  }
+  function stopTimer(t) {
+    timers.splice(timers.indexOf(t), 1);
+    t.row.remove();
+  }
+  function beep() {
+    try {
+      navigator.vibrate?.([300, 150, 300]);
+      [0, .25, .5].forEach(start => {
+        const o = audio.createOscillator(), g = audio.createGain(), now = audio.currentTime + start;
+        o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+        g.gain.setValueAtTime(.001, now); g.gain.exponentialRampToValueAtTime(.4, now + .02); g.gain.exponentialRampToValueAtTime(.001, now + .2);
+        o.start(now); o.stop(now + .22);
+      });
+    } catch {}
+  }
+  function finished(t) {
+    stopTimer(t);
+    draw();
+    beep();
+    const ringing = setInterval(beep, 2000);
+    const again = secs => { a.close(); startTimer(t.name, t.step, secs); draw(); };
+    const a = modal(el("span", { className: "bell icon", innerHTML: ICON.bell }),
+      el("h2", {}, `${t.name} is done`), el("p", { className: "clamp" }, `Step ${t.step + 1}: ${shown(steps[t.step])}`),
+      el("div", { className: "ringbtns" }, btn("OK", () => a.close(), "primary"),
+        el("div", { className: "row" }, btn("+1 min", () => again(60)), btn("+5 min", () => again(300)))),
+      el("small", { className: "hint" }, "Turn off silent mode to hear the chime."));
+    a.classList.add("ring");
+    a.addEventListener("close", () => clearInterval(ringing));
+  }
+  const ticker = setInterval(() => {
+    for (const t of [...timers]) {
+      const left = t.left || t.end - Date.now();
+      if (left <= 0) finished(t); else t.time.textContent = clock(left / 1000);
+    }
+  }, 500);
+
+  function ingredientSheet() {
+    const s = modal(el("h2", {}, "Ingredients"),
+      el("p", { className: "hint" }, r.servings ? `Same servings and units as the recipe page` : ""),
+      el("div", { className: "ticks" }, ...ingredients.map((line, i) => {
+        if (/:\s*$/.test(line)) return el("h3", {}, line.replace(/:\s*$/, ""));
+        const box = el("input", { type: "checkbox", checked: link.done.has(i) });
+        const label = el("label", { className: box.checked ? "done" : "" }, box, amount(i));
+        box.onchange = () => { box.checked ? link.done.add(i) : link.done.delete(i); label.classList.toggle("done", box.checked); };
+        return label;
+      })));
+    s.classList.add("sheet");
+  }
+
+  function leave(sure) {
+    if (!sure && timers.length && !confirm("Leave cooking mode? Your timers will stop.")) return;
+    clearInterval(ticker);
+    lock?.release(); lock = null;
+    document.removeEventListener("visibilitychange", onShow);
+    document.removeEventListener("keydown", onKey);
+    audio?.close?.();
+    link.redraw();
+    d.remove();
+  }
+  const onShow = () => { if (!document.hidden) keepAwake(); }; // iPhone lets go of the screen lock when you switch away
+  document.addEventListener("visibilitychange", onShow);
+  d.addEventListener("cancel", e => { e.preventDefault(); leave(); }); // Escape key
+  const onKey = e => { // arrow keys on a laptop, unless a sheet or alert is open on top
+    if (document.querySelector("dialog.sheet, dialog.ring") || e.target.closest?.("input,textarea")) return;
+    if (e.key === "ArrowRight") go(at + 1);
+    if (e.key === "ArrowLeft") go(at - 1);
+  };
+  document.addEventListener("keydown", onKey);
+  let touch = null;
+  body.addEventListener("touchstart", e => { touch = e.touches[0]; }, { passive: true });
+  body.addEventListener("touchend", e => {
+    const end = e.changedTouches[0], dx = end.clientX - touch?.clientX, dy = end.clientY - touch?.clientY;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(at + (dx < 0 ? 1 : -1));
+  });
+
+  document.body.append(d);
+  d.showModal();
+  keepAwake();
+  draw();
 }
 
 function view(r) {
@@ -692,14 +921,16 @@ function view(r) {
   } });
   const names = categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name).join(" · ");
   const made = log.filter(x => x.recipe_id === r.id); // newest first
+  const hasSteps = lines(r.steps).length > 0;
   page("home",
     el("div", { className: "row" }, btn("‹ Back", goBack), heart, btn("Share", () => shareMenu(r)), btn("Edit", () => edit(r))),
     el("h2", {}, r.title), el("p", {}, names), r.image && picture(r, "hero"),
+    hasSteps && btn("▶ Start cooking", () => cookMode(r), "primary cookstart"),
     el("div", { className: "made" },
       ...(made.some(x => x.cooked_on === today())
         ? [btn("✓ Logged today · Edit", () => logForm(made.find(x => x.cooked_on === today()), () => view(r)), "logged"),
            btn("+ Add another date", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)))]
-        : [btn("I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "primary")]),
+        : [btn("I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), hasSteps ? "" : "primary")]),
       btn("📅 Plan", () => planForm(r, () => view(r))),
       el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
     ...plan.filter(p => p.recipe_id === r.id && p.planned_on >= today()).slice(0, 1).map(p => el("p", { className: "hint" }, `Planned for ${niceDate(p.planned_on)}`)),
