@@ -62,7 +62,11 @@ const STARTERS = {
   "Dietary Requirements": ["Vegetarian", "Vegan"],
 };
 
+// a missing table means a SQL file hasn't been run; anything else (signed out, no internet) gets the usual message
+const notSetUp = (error, file) => /PGRST205|42P01|could not find the table|does not exist/i.test(`${error.code} ${error.message}`)
+  ? `isn't set up yet: run supabase/${file}` : null;
 async function load() {
+  await db.auth.getSession(); // renews an expired sign-in first, e.g. when the phone has been asleep
   [recipes, categories] = await Promise.all([
     db.from("recipes").select("*").order("created_at", { ascending: false }).then(ok),
     db.from("categories").select("*").order("name").then(ok),
@@ -76,10 +80,10 @@ async function load() {
   }
   const { data, error } = await db.from("cook_log").select("*").order("cooked_on", { ascending: false }).order("created_at", { ascending: false });
   log = data || [];
-  if (error) say("Diary isn't set up yet: run supabase/diary.sql");
+  if (error) say(notSetUp(error, "diary.sql") ? "Diary " + notSetUp(error, "diary.sql") : friendly(error));
   const planned = await db.from("meal_plan").select("*").order("planned_on").order("created_at");
   plan = planned.data || [];
-  if (planned.error) say("Meal planning isn't set up yet: run supabase/update4.sql");
+  if (planned.error && !error) say(notSetUp(planned.error, "update4.sql") ? "Meal planning " + notSetUp(planned.error, "update4.sql") : friendly(planned.error));
 }
 
 function login() {
