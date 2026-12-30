@@ -836,6 +836,7 @@ const ICON = {
   paste: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6v2.5H9zM8.5 11h7M8.5 15h7"/></svg>',
   right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
   plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13.5" r="3.5"/></svg>',
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
 };
 // a small icon inside a button or line of text; "solid" fills it instead of outlining it
@@ -922,19 +923,34 @@ function cookMode(r) {
   };
   const go = n => { at = Math.max(0, Math.min(steps.length, n)); draw(); };
 
+  // a round tick for an ingredient, shared with the recipe page and the ingredients sheet
+  const tickRow = (i, tag) => {
+    const box = el("input", { type: "checkbox", checked: link.done.has(i) });
+    const label = el("label", { className: "tickrow" + (box.checked ? " done" : "") }, box, el("span", {}, amount(i), tag));
+    box.onchange = () => { box.checked ? link.done.add(i) : link.done.delete(i); label.classList.toggle("done", box.checked); };
+    return label;
+  };
+
   function draw() {
     const finished = at === steps.length;
     head.replaceChildren(iconBtn("close", "Leave cooking mode", () => leave()),
-      el("div", {}, el("small", {}, r.title), el("strong", {}, finished ? "All steps done" : `Step ${at + 1} of ${steps.length}`)));
+      el("div", {}, el("small", {}, r.title), el("strong", {}, finished ? "All done" : `Step ${at + 1} of ${steps.length}`)),
+      ingredients.length ? iconBtn("list", "Ingredients", ingredientSheet) : el("span", { className: "round" }));
     bar.replaceChildren(...steps.map((s, i) => el("i", { className: i < at || finished || i === at ? "on" : "" })));
+    timers.forEach(t => t.label = null);
     if (finished) {
       body.replaceChildren(el("div", { className: "donebox" },
-        el("span", { className: "bigtick icon", innerHTML: ICON.done }),
+        el("div", { className: "donepic" }, r.image ? el("img", { src: r.image, alt: "", referrerPolicy: "no-referrer" }) : el("span", { className: "noimg" }, "🍽"),
+          el("span", { className: "bigtick icon", innerHTML: ICON.done })),
         el("h2", {}, "That's it, enjoy!"),
-        el("p", {}, "Log it in your diary with a photo and rating, or note anything you'd change next time.")));
-      footer.replaceChildren(btn("‹ Back", () => go(at - 1)),
-        btn("Add tweak", () => { leave(true); tweaksForm(r, () => view(r)); }),
-        btn("I made this", () => { leave(true); logForm({ recipe_id: r.id, title: r.title }, () => view(r)); }, "primary"));
+        el("p", {}, `You finished all ${steps.length} step${steps.length > 1 ? "s" : ""} of ${r.title}.`)));
+      const made = el("button", { type: "button", className: "primary big stack",
+        onclick: () => { leave(true); logForm({ recipe_id: r.id, title: r.title }, () => view(r)); } },
+        el("span", {}, "I made this"), el("small", {}, "Add it to your diary with a photo and stars"));
+      footer.className = "cooknav done";
+      footer.replaceChildren(made, el("div", { className: "made" },
+        el("button", { type: "button", onclick: () => { leave(true); tweaksForm(r, () => view(r)); } }, ic("pencil"), "Add a tweak"),
+        el("button", { type: "button", onclick: () => go(at - 1) }, ic("back"), `Back to step ${steps.length}`)));
       return;
     }
     const step = steps[at], times = timesIn(step);
@@ -942,21 +958,28 @@ function cookMode(r) {
     body.replaceChildren(el("div", {},
       el("p", { className: "steptext" }, shown(step)),
       ...times.map(t => {
-        const running = timers.some(x => x.step === at && x.secs === t.secs);
-        const b = el("button", { type: "button", className: "starttimer", disabled: running,
+        const running = timers.find(x => x.step === at && x.secs === t.secs);
+        const b = el("button", { type: "button", className: "starttimer" + (running ? " running" : ""), disabled: !!running,
           onclick: () => { startTimer(timerName(step), at, t.secs); draw(); } });
-        b.append(el("span", { className: "icon", innerHTML: ICON.timer }), running ? "Timer running" : `Start ${howLong(t.secs)} timer`);
+        const label = el("span", {}, running ? `${howLong(t.secs)} timer · ${clock(timeLeft(running) / 1000)} left` : `Start ${howLong(t.secs)} timer`);
+        if (running) running.label = label;
+        b.append(el("span", { className: "icon", innerHTML: ICON.timer }), label);
         return b;
       }),
-      uses.length > 0 && el("div", { className: "uses" }, el("small", {}, "For this step"),
-        ...uses.map(i => {
+      uses.length > 0 && el("section", { className: "uses" }, el("h3", { className: "label" }, "For this step"),
+        el("div", {}, ...uses.map(i => {
           const others = used.flatMap((u, s) => s !== at && u.includes(i) ? [s + 1] : []);
-          return el("p", {}, amount(i), others.length > 0 && el("em", {}, ` · also in step${others.length > 1 ? "s" : ""} ${others.join(", ")}`));
+          return tickRow(i, others.length > 0 && el("em", {}, ` · also in step${others.length > 1 ? "s" : ""} ${others.join(", ")}`));
         }))),
-      ...(at === 0 ? [el("p", { className: "hint" }, "Swipe or tap to move between steps")] : []));
+      el("div", { className: "upnext" }, el("strong", {}, "Up next"),
+        el("span", {}, at + 1 < steps.length ? shown(steps[at + 1]) : "That's the last step. Next is the finish.")),
+      ...(at === 0 ? [el("p", { className: "hint" }, "Swipe or tap to move between steps")] : [])));
     body.scrollTop = 0;
-    footer.replaceChildren(btn("‹ Back", () => go(at - 1)), btn("Ingredients", ingredientSheet), btn("Next ›", () => go(at + 1), "primary"));
-    footer.firstChild.disabled = at === 0;
+    const backBtn = iconBtn("back", "Back", () => go(at - 1), "squarebtn");
+    backBtn.disabled = at === 0;
+    footer.className = "cooknav";
+    footer.replaceChildren(backBtn,
+      el("button", { type: "button", className: "primary", onclick: () => go(at + 1) }, at + 1 < steps.length ? "Next step" : "Finish", ic("right")));
   }
 
   // ---- timers
@@ -970,10 +993,14 @@ function cookMode(r) {
       pause.ariaLabel = `${t.left ? "Resume" : "Pause"} ${name} timer`;
       t.row.classList.toggle("paused", !!t.left);
     });
+    t.fill = el("i");
     t.row = el("div", { className: "timer" },
-      el("button", { type: "button", className: "jump", onclick: () => go(step), ariaLabel: `Go to step ${step + 1}` },
-        el("small", {}, `Step ${step + 1} · ${name}`), t.time),
-      pause, iconBtn("close", `Cancel ${name} timer`, () => { stopTimer(t); draw(); }));
+      el("div", { className: "timerrow" },
+        el("span", { className: "icon tic", innerHTML: ICON.timer }),
+        el("button", { type: "button", className: "jump", onclick: () => go(step), ariaLabel: `Go to step ${step + 1}` },
+          el("small", {}, `Step ${step + 1} · ${name}`), t.time),
+        pause, iconBtn("close", `Cancel ${name} timer`, () => { stopTimer(t); draw(); })),
+      el("div", { className: "timerfill" }, t.fill));
     timers.push(t);
     timerList.append(t.row);
   }
@@ -1006,24 +1033,31 @@ function cookMode(r) {
     a.classList.add("ring");
     a.addEventListener("close", () => clearInterval(ringing));
   }
+  const timeLeft = t => t.left || t.end - Date.now();
   const ticker = setInterval(() => {
     for (const t of [...timers]) {
-      const left = t.left || t.end - Date.now();
-      if (left <= 0) finished(t); else t.time.textContent = clock(left / 1000);
+      const left = timeLeft(t);
+      if (left <= 0) { finished(t); continue; }
+      t.time.textContent = clock(left / 1000);
+      t.fill.style.width = `${Math.min(100, 100 - left / (t.secs * 10))}%`;
+      if (t.label) t.label.textContent = `${howLong(t.secs)} timer · ${clock(left / 1000)} left`;
     }
   }, 500);
 
   function ingredientSheet() {
-    const s = modal(el("h2", {}, "Ingredients"),
-      el("p", { className: "hint" }, r.servings ? `Same servings and units as the recipe page` : ""),
-      el("div", { className: "ticks" }, ...ingredients.map((line, i) => {
-        if (/:\s*$/.test(line)) return el("h3", {}, line.replace(/:\s*$/, ""));
-        const box = el("input", { type: "checkbox", checked: link.done.has(i) });
-        const label = el("label", { className: box.checked ? "done" : "" }, box, amount(i));
-        box.onchange = () => { box.checked ? link.done.add(i) : link.done.delete(i); label.classList.toggle("done", box.checked); };
-        return label;
-      })));
-    s.classList.add("sheet");
+    const count = el("span", { className: "count" });
+    const real = ingredients.flatMap((line, i) => /:\s*$/.test(line) ? [] : [i]);
+    const update = () => count.textContent = `${real.filter(i => link.done.has(i)).length} of ${real.length} ready`;
+    const here = at < steps.length ? used[at] : [];
+    const list = el("div", { className: "ticks", onchange: update }, ...ingredients.map((line, i) =>
+      /:\s*$/.test(line) ? el("h3", {}, line.replace(/:\s*$/, ""))
+        : tickRow(i, here.includes(i) && el("b", { className: "thisstep" }, "This step"))));
+    update();
+    const s = modal(el("div", { className: "sheethead" }, el("h2", {}, "Ingredients"), count),
+      el("p", { className: "hint" }, "Same amounts as the recipe page. Tick things off as you get them out."),
+      list,
+      btn(at < steps.length ? `Back to step ${at + 1}` : "Done", () => s.close(), "dark big"));
+    s.classList.add("sheet", "ingsheet");
   }
 
   function leave(sure) {
@@ -1238,38 +1272,72 @@ function emojiForm(image, use) {
 
 function edit(r) {
   const inputs = {};
-  const field = (key, label, tag = "input", props = {}) =>
-    el("label", {}, label, inputs[key] = el(tag, { value: r[key] || "", ...props }));
-  const timeField = (key, label) => {
-    const input = inputs[key] = el("input", { type: "hidden", value: r[key] || "" });
-    const button = btn(input.value || "Set time", () => timePicker(label, input.value, v => { changed ||= v !== input.value; input.value = v; button.textContent = v || "Set time"; }), "time");
-    button.ariaLabel = label;
-    return el("div", null, el("p", {}, label), button, input);
+  let changed = false; // so a stray tap on Cancel doesn't throw typing away
+  const grow = t => { t.style.height = "auto"; t.style.height = t.scrollHeight + 2 + "px"; };
+  const area = (key, props) => {
+    const t = inputs[key] = el("textarea", { value: r[key] || "", ...props });
+    t.addEventListener("input", () => grow(t));
+    return t;
   };
+  // a row in the Details card: a name on the left, a box or a time on the right
+  const inputRow = (key, label, props = {}) =>
+    el("label", { className: "listrow editrow" }, el("span", {}, label), inputs[key] = el("input", { value: r[key] || "", placeholder: "Add", ...props }));
+  const timeRow = (key, label) => {
+    const input = inputs[key] = el("input", { type: "hidden", value: r[key] || "" });
+    const value = el("span", { className: "rowvalue" });
+    const show = () => { value.textContent = input.value || "Add"; value.classList.toggle("empty", !input.value); };
+    show();
+    const row = el("button", { type: "button", className: "listrow editrow", ariaLabel: label,
+      onclick: () => timePicker(label, input.value, v => { changed ||= v !== input.value; input.value = v; show(); }) },
+      el("span", {}, label), value, ic("right"), input);
+    return row;
+  };
+
+  // categories as chips you tap on and off, every group open
   const chosen = new Set(r.category_ids || []);
-  const nutrition = Object.fromEntries(NUTRIENTS.map(([k]) => [k, el("input", { value: r.nutrition?.[k] || "" })]));
-  const boxes = el("div");
-  const drawBoxes = () => boxes.replaceChildren(categoryBoxes(chosen));
-  drawBoxes();
-  const file = el("input", { type: "file", accept: "image/*" });
+  const chipBox = el("div");
+  const drawChips = () => chipBox.replaceChildren(...groups().map(g => {
+    const items = categories.filter(c => group(c) === g);
+    return items.length ? el("div", { className: "chipgroup" }, el("small", {}, g),
+      el("div", {}, ...items.map(c => {
+        const on = chosen.has(c.id);
+        const b = el("button", { type: "button", className: "chip" + (on ? " on" : ""), ariaPressed: String(on),
+          onclick: () => { on ? chosen.delete(c.id) : chosen.add(c.id); changed = true; drawChips(); } },
+          on && ic("done"), g === "Cuisines" ? c.name.replace(/\s+cuisine$/i, "") : c.name);
+        return b;
+      }))) : null;
+  }).filter(Boolean), el("button", { type: "button", className: "chip newchip",
+    onclick: async () => { const c = await categoryForm(); if (c) { chosen.add(c.id); changed = true; drawChips(); } } }, ic("plus"), "New category"));
+  drawChips();
+
+  // the picture: a photo you upload, one it came with, or an emoji drawing
+  const file = el("input", { type: "file", accept: "image/*", hidden: true });
   let image = r.image || ""; // keeps the picture an import or earlier save gave it
-  const current = el("div");
+  const picture = el("div", { className: "editpic" });
+  const emojiBtn = label => el("button", { type: "button", className: "picbtn",
+    onclick: () => emojiForm(image, x => { image = x; file.value = ""; changed = true; drawPicture(); }) }, "🍝 ", label);
+  const photoBtn = label => el("button", { type: "button", className: "picbtn", onclick: () => file.click() }, ic("camera"), label);
   const drawPicture = () => {
     const src = file.files[0] ? URL.createObjectURL(file.files[0]) : image;
-    current.replaceChildren(...src ? [el("img", { className: "thumb", src, alt: "Current picture", referrerPolicy: "no-referrer" }),
-      btn("Remove picture", () => { image = file.value = ""; changed = true; drawPicture(); })] : []);
+    picture.classList.toggle("none", !src);
+    picture.replaceChildren(...src
+      ? [el("img", { src, alt: "Current picture", referrerPolicy: "no-referrer" }),
+        iconBtn("close", "Remove picture", () => { image = file.value = ""; changed = true; drawPicture(); }, "picx"),
+        el("div", { className: "picbtns" }, photoBtn("Change photo"), emojiBtn("Emoji"))]
+      : [el("div", { className: "picbtns" }, photoBtn("Add a photo"), emojiBtn("Use an emoji"))], file);
   };
-  file.onchange = drawPicture;
+  file.onchange = () => { changed = true; drawPicture(); };
   drawPicture();
-  const save = el("button", { className: "primary" }, "Save");
-  let changed = false; // so a stray tap on close doesn't throw typing away
+
+  const nutrition = Object.fromEntries(NUTRIENTS.map(([k]) => [k, el("input", { value: r.nutrition?.[k] || "", placeholder: "Add" })]));
+  const saves = [el("button", { className: "primary pill" }, "Save"), el("button", { className: "primary big" }, "Save recipe")];
   const cancel = () => {
     if (changed && !confirm("Leave without saving your changes?")) return;
     r.id ? view(r) : add();
   };
-  const form = el("form", { onsubmit: async e => {
+  const form = el("form", { className: "editform", onsubmit: async e => {
     e.preventDefault();
-    save.disabled = true;
+    saves.forEach(b => b.disabled = true);
     try {
       const row = { category_ids: [...chosen] };
       for (const [k, i] of Object.entries(inputs)) row[k] = i.value.trim();
@@ -1278,25 +1346,34 @@ function edit(r) {
       row.image = file.files[0] ? await uploadPhoto(file.files[0]) : image;
       const saved = ok(await (r.id ? db.from("recipes").update(row).eq("id", r.id) : db.from("recipes").insert(row)).select().single());
       await load(); say("Saved"); view(saved);
-    } catch (err) { say(friendly(err)); save.disabled = false; }
+    } catch (err) { say(friendly(err)); saves.forEach(b => b.disabled = false); }
   } },
-    field("title", "Title", "input", { required: true }),
-    el("p", {}, "Picture"), current,
-    el("label", {}, "Upload a photo", file),
-    btn("🍝 Use an emoji instead", () => emojiForm(image, x => { image = x; file.value = ""; changed = true; drawPicture(); })),
-    field("source_url", "Source link", "input", { type: "url" }),
-    field("servings", "Servings"), timeField("prep_time", "Prep time"), timeField("cook_time", "Cook time"), timeField("total_time", "Total time"),
-    el("p", {}, "Categories"), boxes, btn("+ New category", async () => { const c = await categoryForm(); if (c) { chosen.add(c.id); drawBoxes(); } }),
-    field("ingredients", "Ingredients (one per line)", "textarea", { rows: 10 }),
-    field("steps", "Instructions (one step per line)", "textarea", { rows: 10 }),
-    el("details", {}, el("summary", {}, "Nutrition per serving (optional)"),
-      ...NUTRIENTS.map(([k, name]) => el("label", {}, name, nutrition[k]))),
-    field("notes", "Notes", "textarea", { rows: 3 }),
-    el("div", { className: "row actions" }, btn("Cancel", cancel), save));
+    el("div", { className: "edittop" }, btn("Cancel", cancel, "link"), el("h2", {}, r.id ? "Edit recipe" : "New recipe"), saves[0]),
+    picture,
+    inputs.title = el("input", { className: "titleinput", value: r.title || "", required: true, placeholder: "Recipe name", ariaLabel: "Title" }),
+    listGroup("Details",
+      inputRow("servings", "Servings", { inputMode: "text" }),
+      timeRow("prep_time", "Prep time"), timeRow("cook_time", "Cook time"), timeRow("total_time", "Total time"),
+      inputRow("source_url", "Source link", { type: "url", placeholder: "https://…" })),
+    el("section", { className: "listgroup" }, el("h3", {}, "Categories"), el("div", { className: "chipcard" }, chipBox)),
+    el("section", { className: "listgroup" }, el("h3", {}, "Ingredients"),
+      el("p", { className: "edithint" }, "One per line. End a line with : to make a heading, like “Sauce:”"),
+      el("div", { className: "areacard" }, area("ingredients", { ariaLabel: "Ingredients", rows: 6, placeholder: "2 garlic cloves\n1 onion, chopped" }))),
+    el("section", { className: "listgroup" }, el("h3", {}, "Method"),
+      el("p", { className: "edithint" }, "One step per line. Times like “10 minutes” get a timer button when cooking."),
+      el("div", { className: "areacard" }, area("steps", { ariaLabel: "Instructions", rows: 6, placeholder: "Fry the onion for 5 minutes." }))),
+    el("section", { className: "listgroup" }, el("h3", {}, "More"),
+      el("div", {},
+        el("details", { className: "nutrition", open: !!r.nutrition && Object.values(r.nutrition).some(Boolean) },
+          el("summary", { className: "listrow" }, el("span", {}, "Nutrition per serving"), el("span", { className: "rowvalue empty" }, "Optional"), ic("right")),
+          ...NUTRIENTS.map(([k, name]) => el("label", { className: "listrow editrow" }, el("span", {}, name), nutrition[k]))),
+        el("label", { className: "notesrow" }, el("span", {}, "Notes"), area("notes", { rows: 2, placeholder: "Anything to remember…" })))),
+    saves[1]);
   form.addEventListener("input", () => changed = true);
   form.addEventListener("change", () => changed = true);
-  page(r.id ? "home" : "add",
-    el("div", { className: "topbar" }, el("h2", {}, r.id ? "Edit recipe" : "New recipe"), closeButton(cancel, "round")), form);
+  page(r.id ? "home" : "add", form);
+  nav.hidden = true; // Save and Cancel are at the top, so the tab bar would only get in the way
+  form.querySelectorAll("textarea").forEach(grow);
 }
 
 // splits a pasted recipe into its parts; the result is always checked on the edit screen
