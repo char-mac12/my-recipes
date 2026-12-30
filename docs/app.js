@@ -420,38 +420,64 @@ function planForm(item, done) {
     } }, el("label", {}, "Day", date), el("div", { className: "row actions" }, btn("Cancel", () => d.close()), save)));
 }
 
-function planCard(p) {
+// "Today", "Yesterday", "Sun 27 Dec", or with the year when it isn't this year
+function shortDate(d) {
+  if (d === today()) return "Today";
+  if (d === addDays(-1)) return "Yesterday";
+  if (d === addDays(1)) return "Tomorrow";
+  const opts = { weekday: "short", day: "numeric", month: "short" };
+  if (d.slice(0, 4) !== today().slice(0, 4)) opts.year = "numeric";
+  return new Date(d + "T12:00").toLocaleDateString("en-GB", opts);
+}
+const thumb = image => image ? el("img", { className: "thumb", src: image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })
+  : el("span", { className: "thumb none", ariaHidden: "true" }, "🍽");
+
+// one slim row in the diary: photo, name, date, stars, note; ⋯ for the rest
+function entryRow(x, showDate = true) {
+  const r = recipes.find(r => r.id === x.recipe_id);
+  const remove = async () => {
+    if (!confirm("Delete this diary entry?")) return;
+    ok(await db.from("cook_log").delete().eq("id", x.id));
+    await load(); redrawDiary();
+  };
+  const more = iconBtn("more", `More for ${x.title}`, () => menu(more, x.title, [
+    r && ["Open recipe", () => view(r)], ["Edit", () => logForm(x, redrawDiary)], ["Delete", remove, "danger"]].filter(Boolean)), "plain");
+  return el("article", { className: "entryrow" },
+    el("button", { type: "button", className: "entrymain", onclick: () => r ? view(r) : logForm(x, redrawDiary) },
+      thumb(x.photo || r?.image),
+      el("span", { className: "rowtext" }, el("strong", {}, x.title),
+        el("small", {}, showDate ? shortDate(x.cooked_on) : "Made", x.rating && el("span", { className: "stars", ariaLabel: `${x.rating} out of 5` }, " · ", stars(x.rating))),
+        x.note && el("small", { className: "note" }, `“${x.note}”`))),
+    more);
+}
+
+// a planned meal: open it, mark it made, move it or remove it
+function planRow(p) {
   const r = recipes.find(r => r.id === p.recipe_id);
-  return el("article", { className: "entry planned" },
-    el("div", { className: "planrow" }, r?.image && el("img", { src: r.image, alt: "", referrerPolicy: "no-referrer" }),
-      el("div", null, el("small", {}, "Planned"), el("h3", {}, p.title))),
-    el("div", { className: "row" }, r && btn("Recipe", () => view(r)),
-      p.planned_on <= today() && btn("I made this", () => logForm({ recipe_id: p.recipe_id, title: p.title, cooked_on: p.planned_on, planId: p.id }, redrawDiary), "primary"),
-      btn("Move", () => planForm(p, redrawDiary)),
-      btn("Remove", async () => { ok(await db.from("meal_plan").delete().eq("id", p.id)); await load(); redrawDiary(); })));
+  const more = iconBtn("more", `More for ${p.title}`, () => menu(more, p.title, [
+    r && ["Open recipe", () => view(r)],
+    p.planned_on <= today() && ["I made this", () => logForm({ recipe_id: p.recipe_id, title: p.title, cooked_on: p.planned_on, planId: p.id }, redrawDiary)],
+    ["Move to another day", () => planForm(p, redrawDiary)],
+    ["Remove", async () => { ok(await db.from("meal_plan").delete().eq("id", p.id)); await load(); redrawDiary(); }, "danger"]].filter(Boolean)), "plain");
+  return el("article", { className: "entryrow planned" },
+    el("button", { type: "button", className: "entrymain", onclick: () => r ? view(r) : planForm(p, redrawDiary) },
+      thumb(r?.image), el("span", { className: "rowtext" }, el("strong", {}, p.title), el("small", {}, "Planned"))),
+    more);
 }
 
 function comingUp() {
-  const next = plan.filter(p => p.planned_on >= today()).slice(0, 5);
-  return next.length > 0 && el("section", { className: "coming" }, el("h3", {}, "Coming up"),
-    ...next.map(p => btn(`${niceDate(p.planned_on).replace(/ \d{4}$/, "")} · ${p.title}`,
-      () => { diaryState.mode = "calendar"; diaryState.day = p.planned_on; diaryState.month = p.planned_on.slice(0, 7); diary(); })));
-}
-
-function entryCard(x, showDate = true) {
-  const r = recipes.find(r => r.id === x.recipe_id);
-  const image = x.photo || r?.image;
-  return el("article", { className: "entry" },
-    image && el("img", { className: "shot", src: image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }),
-    showDate && el("small", {}, niceDate(x.cooked_on)), el("h3", {}, x.title),
-    x.rating && el("div", { className: "rating", ariaLabel: `${x.rating} out of 5` }, stars(x.rating)),
-    x.note && el("p", { className: "pre" }, x.note),
-    el("div", { className: "row" }, r && btn("Recipe", () => view(r)), btn("Edit", () => logForm(x, redrawDiary)),
-      btn("Delete", async () => {
-        if (!confirm("Delete this diary entry?")) return;
-        ok(await db.from("cook_log").delete().eq("id", x.id));
-        await load(); redrawDiary();
-      })));
+  const next = plan.filter(p => p.planned_on >= today()).slice(0, 10);
+  const openDay = day => { diaryState.mode = "calendar"; diaryState.day = day; diaryState.month = day.slice(0, 7); diary(); };
+  const add = el("button", { type: "button", className: "upcard add" + (next.length ? "" : " wide"), ariaLabel: "Plan a meal", onclick: () => openDay(addDays(1)) },
+    ic("plus"), !next.length && "Plan a meal");
+  return el("section", { className: "coming" }, el("h3", { className: "label" }, "Coming up"),
+    el("div", { className: "upcards" }, ...next.map(p => {
+      const r = recipes.find(r => r.id === p.recipe_id), d = new Date(p.planned_on + "T12:00");
+      return el("button", { type: "button", className: "upcard", onclick: () => openDay(p.planned_on) },
+        el("span", { className: "upimg" }, thumb(r?.image),
+          el("span", { className: "badge" }, el("small", {}, d.toLocaleDateString("en-GB", { weekday: "short" })), String(d.getDate()))),
+        el("span", { className: "uptitle" }, p.title));
+    }), add));
 }
 
 // choose what you cooked, then fill in the usual diary box
@@ -492,48 +518,69 @@ function calendar() {
       diaryState.day = month === now.slice(0, 7) ? now : month + "-01";
       draw();
     };
-    const previous = btn("‹", () => goTo(-1)), next = btn("›", () => goTo(1));
-    previous.ariaLabel = "Previous month"; next.ariaLabel = "Next month";
+    const previous = iconBtn("back", "Previous month", () => goTo(-1)), next = iconBtn("right", "Next month", () => goTo(1));
     next.disabled = diaryState.month >= addDays(365).slice(0, 7);
-    const cells = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(d => el("small", {}, d));
+    const cells = ["M", "T", "W", "T", "F", "S", "S"].map(d => el("small", { ariaHidden: "true" }, d));
     for (let i = 0; i < (first.getDay() + 6) % 7; i++) cells.push(el("span"));
     for (let n = 1; n <= length; n++) {
       const day = `${diaryState.month}-${String(n).padStart(2, "0")}`;
-      const count = log.filter(x => x.cooked_on === day).length;
+      const made = log.filter(x => x.cooked_on === day);
       const meals = plan.filter(p => p.planned_on === day).length;
+      const image = made.map(x => x.photo || recipes.find(r => r.id === x.recipe_id)?.image).find(Boolean);
       const cell = btn(String(n), () => { diaryState.day = day; draw(); },
-        "day" + (count ? " has" : meals ? " meal" : "") + (day === now ? " today" : "") + (day === diaryState.day ? " on" : ""));
-      cell.ariaLabel = niceDate(day) + (count ? `, ${count} made` : "") + (meals ? `, ${meals} planned` : "");
-      cells.push(cell);
+        "day" + (made.length ? " has" : meals ? " meal" : "") + (day === now ? " today" : "") + (day === diaryState.day ? " on" : ""));
+      if (image) { cell.classList.add("photo"); cell.style.backgroundImage = `url("${image.replace(/"/g, "%22")}")`; }
+      cell.ariaLabel = niceDate(day) + (made.length ? `, ${made.length} made` : "") + (meals ? `, ${meals} planned` : "");
+      cell.ariaPressed = String(day === diaryState.day);
+      cells.push(el("span", { className: "cell" }, cell));
     }
     const entries = log.filter(x => x.cooked_on === diaryState.day);
     const meals = plan.filter(p => p.planned_on === diaryState.day);
+    const d = new Date(diaryState.day + "T12:00");
     box.replaceChildren(
       el("div", null,
         el("div", { className: "calhead" }, previous, el("strong", {}, first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })), next),
         el("div", { className: "cal" }, ...cells),
-        el("p", { className: "key" }, el("span", { className: "dot" }), "Made", el("span", { className: "dot ring" }), "Planned"),
-        diaryState.day !== now && btn("Go to today", () => { diaryState.day = now; diaryState.month = now.slice(0, 7); draw(); })),
-      el("div", { className: "dayview" }, el("h3", {}, diaryState.day === now ? "Today" : niceDate(diaryState.day)),
-        el("div", { className: "row" },
-          diaryState.day <= now && btn("+ Add what you made", () => pickRecipe(diaryState.day), "primary"),
-          diaryState.day >= now && btn("+ Plan a meal", () => pickRecipe(diaryState.day, true), diaryState.day > now ? "primary" : "")),
-        !entries.length && !meals.length && el("p", {}, diaryState.day > now ? "Nothing planned yet." : "Nothing here yet."),
-        ...meals.map(planCard), ...entries.map(x => entryCard(x, false))));
+        el("p", { className: "key" }, el("span", { className: "dot" }), "Made", el("span", { className: "dot ring" }), "Planned", el("span", { className: "dot today" }), "Today",
+          diaryState.day !== now && btn("Go to today", () => { diaryState.day = now; diaryState.month = now.slice(0, 7); draw(); }, "link"))),
+      el("section", { className: "daypanel" },
+        el("header", {}, el("h3", {}, diaryState.day === now ? "Today" : d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" })),
+          el("div", { className: "row" },
+            diaryState.day <= now && el("button", { type: "button", className: "primary pill", onclick: () => pickRecipe(diaryState.day) }, ic("plus"), "Made"),
+            diaryState.day >= now && el("button", { type: "button", className: "pill", onclick: () => pickRecipe(diaryState.day, true) }, ic("calendar"), "Plan"))),
+        !entries.length && !meals.length && el("p", { className: "hint" }, diaryState.day > now ? "Nothing planned yet." : "Nothing here yet."),
+        ...meals.map(planRow), ...entries.map(x => entryRow(x, false))));
   };
   draw();
   return box;
 }
 
+// diary entries in groups: This week, then one group per month
+function diaryGroups() {
+  const weekAgo = addDays(-6), groups = new Map();
+  for (const x of log) {
+    const name = x.cooked_on >= weekAgo ? "This week" : (() => {
+      const d = new Date(x.cooked_on + "T12:00"), month = d.toLocaleDateString("en-GB", { month: "long" });
+      if (x.cooked_on.slice(0, 7) === today().slice(0, 7)) return `Earlier in ${month}`;
+      return x.cooked_on.slice(0, 4) === today().slice(0, 4) ? month : `${month} ${d.getFullYear()}`;
+    })();
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(x);
+  }
+  return [...groups].map(([name, items]) => listGroup(name, ...items.map(x => entryRow(x))));
+}
+
 function diary() {
-  const tab = (mode, text) => btn(text, () => { diaryState.mode = mode; diary(); }, "chip" + (diaryState.mode === mode ? " on" : ""));
-  page("diary", el("h1", {}, "Cooking diary"),
-    el("div", { className: "row spread" }, el("div", { className: "row" }, tab("list", "List"), tab("calendar", "Calendar")),
-      log.length > 0 && btn("✨ Your year in food", () => wrapped())),
+  const tab = (mode, text) => el("button", { type: "button", className: diaryState.mode === mode ? "on" : "", ariaPressed: String(diaryState.mode === mode),
+    onclick: () => { diaryState.mode = mode; diary(); } }, text);
+  page("diary", el("div", { className: "listhead" }, el("h1", {}, "Diary"),
+      log.length > 0 && btn("✨ Year in food", () => wrapped(), "link plainlink")),
+    el("div", { className: "seg" }, tab("list", "List"), tab("calendar", "Calendar")),
     ...(diaryState.mode === "calendar" ? [calendar()] : [
       comingUp(),
-      !log.length && el("p", {}, "Nothing yet. Open a recipe and tap “I made this”."),
-      el("div", { className: "entries" }, ...log.map(x => entryCard(x)))]));
+      !log.length && el("p", { className: "hint" }, "Nothing yet. Open a recipe and tap “I made this”."),
+      ...diaryGroups(),
+      el("button", { type: "button", className: "fab primary", onclick: () => pickRecipe(today()) }, ic("plus"), "I made something")]));
   listScreen = diary;
 }
 
@@ -1370,12 +1417,35 @@ function add(prefill) {
   if (prefill) { url.value = prefill; label(); form.requestSubmit(); }
 }
 
+// the wheel's pick slides up from the bottom
+function winnerSheet(r, again) {
+  const made = log.filter(x => x.recipe_id === r.id);
+  const time = r.total_time || niceTime(totalMinutes(r));
+  const facts = [time && el("strong", {}, time),
+    made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"}, last on ${shortDate(made[0].cooked_on)}` : "Not made yet"].filter(Boolean);
+  const d = el("dialog", { className: "sheet winner", onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } },
+    el("div", {}, el("i", { className: "grab", ariaHidden: "true" }),
+      el("div", { className: "winpic" }, r.image ? picture(r, "hero") : el("div", { className: "hero blank" }), el("span", { className: "badge" }, "🎉 Tonight you're making")),
+      el("h2", {}, r.title),
+      el("p", { className: "meta" }, time && ic("clock"), ...facts.flatMap((f, i) => i ? [" · ", f] : [f])),
+      el("button", { type: "button", className: "primary big", onclick: () => view(r) }, "Open recipe"),
+      el("div", { className: "made" },
+        el("button", { type: "button", onclick: () => planForm(r, () => {}) }, ic("calendar"), "Plan for later"),
+        el("button", { type: "button", onclick: () => { d.close(); again(); } }, "↻ Spin again"))));
+  document.body.append(d);
+  d.showModal();
+}
+
 const spinOptions = { fresh: false, quick: false };
 function wheel(cat = "all") {
   const cutoff = new Date(Date.now() - 14 * 864e5).toLocaleDateString("en-CA");
   let pool = [], shown = [], angle = 0, spinning = false;
-  const option = (key, text) => el("label", { className: "check" },
-    el("input", { type: "checkbox", checked: spinOptions[key], onchange: e => { spinOptions[key] = e.target.checked; refresh(); } }), text);
+  const option = (key, text) => {
+    const b = el("button", { type: "button", className: "chip" + (spinOptions[key] ? " on" : ""), ariaPressed: String(spinOptions[key]),
+      onclick: () => { spinOptions[key] = !spinOptions[key]; b.className = "chip" + (spinOptions[key] ? " on" : ""); b.ariaPressed = String(spinOptions[key]); b.firstChild.hidden = !spinOptions[key]; refresh(); } },
+      Object.assign(ic("done"), { hidden: !spinOptions[key] }), text);
+    return b;
+  };
   const canvas = el("canvas", { width: 680, height: 680 });
   const draw = () => {
     const g = canvas.getContext("2d"), n = shown.length || 1, a = 2 * Math.PI / n;
@@ -1384,11 +1454,16 @@ function wheel(cat = "all") {
       g.save(); g.translate(340, 340); g.rotate(i * a - Math.PI / 2);
       g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 336, 0, a); g.closePath();
       g.fillStyle = ["#a8432a", "#e0a458", "#5b7553", "#7a4e6d"][i % 4 === 0 && i === n - 1 ? 1 : i % 4]; g.fill();
-      g.rotate(a / 2); g.fillStyle = "#fff"; g.font = "600 24px system-ui"; g.textAlign = "right"; g.textBaseline = "middle";
+      if (n > 1) { g.strokeStyle = "#faf7f2"; g.lineWidth = 2.5; g.stroke(); }
+      // names on the left half are turned round so none are upside down
+      const mid = (i + 0.5) * a - Math.PI / 2, left = Math.cos(mid) < -0.001;
+      g.rotate(a / 2); if (left) g.rotate(Math.PI);
+      g.fillStyle = "#fff"; g.font = "700 24px system-ui"; g.textAlign = left ? "left" : "right"; g.textBaseline = "middle";
       const t = shown[i]?.title || "";
-      g.fillText(t.length > 20 ? t.slice(0, 19) + "…" : t, 320, 0);
+      g.fillText(t.length > 20 ? t.slice(0, 19) + "…" : t, left ? -318 : 318, 0);
       g.restore();
     }
+    g.beginPath(); g.arc(340, 340, 22, 0, 2 * Math.PI); g.fillStyle = "#faf7f2"; g.fill();
   };
   const spin = btn("Spin", () => {
     spin.disabled = spinning = true;
@@ -1402,14 +1477,10 @@ function wheel(cat = "all") {
       spinning = false;
       spin.disabled = !pool.length;
       if (!canvas.isConnected) return; // they left this screen
-      const d = modal(
-        el("p", {}, "🎉 Tonight you're making"), el("h2", {}, winner.title),
-        winner.image && picture(winner, "hero"),
-        el("div", { className: "row center" }, btn("Open recipe", () => view(winner), "primary"),
-          btn("Plan for later", () => planForm(winner, () => {})),
-          btn("Spin again", () => { d.close(); spin.click(); })));
+      winnerSheet(winner, () => spin.click());
     }, 4100);
-  }, "primary");
+  }, "primary big");
+  spin.textContent = "Spin the wheel";
   canvas.onclick = () => spin.click(); // does nothing while the button is disabled
   canvas.ariaHidden = "true"; // the Spin button is the keyboard and screen reader route
   const count = el("p", { className: "hint", role: "status" });
@@ -1425,8 +1496,8 @@ function wheel(cat = "all") {
     draw();
   }
   page("wheel", el("h1", {}, "What shall we cook?"), wordSearch(spinSearch, refresh), chips(cat, wheel, spinSearch),
-    count, el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
-    el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")));
+    count, el("div", { className: "wheelbox" }, canvas),
+    el("div", { className: "spinopts" }, option("fresh", "Not made in 2 weeks"), option("quick", "30 min or less")), spin);
 }
 
 async function backup() {
