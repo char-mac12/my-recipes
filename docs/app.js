@@ -1597,6 +1597,7 @@ function settings() {
     listGroup("Recipes",
       listRow("Categories", { value: categories.length, onclick: categoriesPage }),
       listRow("Recipes saved", { value: recipes.length })),
+    listGroup("Look", listRow("App icon", { value: iconName(appIcon), onclick: iconPage })),
     listGroup("Your data", listRow("Download a backup", { sub: "Recipes, diary and plans", onclick: backup })),
     listGroup("Account", who,
       listRow("Sign out", { cls: "danger", arrow: false, onclick: async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; plan = []; login(); } })),
@@ -1654,12 +1655,49 @@ function sharedLink() {
   } catch { return ""; }
 }
 
+// ---- app icon: each person picks their own; the phone reads it when the app is added to the home screen
+const APP_ICONS = [["pot", "Cooking pot"], ["book", "Cookbook"], ["bowl", "Mixing bowl"], ["noodle-red", "Noodle bowl, red"], ["noodle-teal", "Noodle bowl, teal"]];
+const iconName = id => (APP_ICONS.find(x => x[0] === id) || APP_ICONS[0])[1];
+function applyIcon(id) {
+  if (!APP_ICONS.some(x => x[0] === id)) id = "pot";
+  const set = (rel, href) => { const l = document.querySelector(`link[rel="${rel}"]`); if (l) l.href = href; };
+  set("apple-touch-icon", `icons/${id}-180.png`); set("icon", `icons/${id}-192.png`); set("manifest", `icons/manifest-${id}.json`);
+  return id;
+}
+let appIcon = applyIcon(new URLSearchParams(location.search).get("icon") || localStorage.getItem("appIcon"));
+
+function iconPage() {
+  const grid = el("div", { className: "iconpick" });
+  const draw = () => grid.replaceChildren(...APP_ICONS.map(([id, name]) => {
+    const on = id === appIcon;
+    return el("button", { type: "button", className: on ? "on" : "", ariaPressed: String(on), onclick: async () => {
+      appIcon = applyIcon(id); localStorage.setItem("appIcon", id); draw();
+      // saved to your account too, because Safari and the home-screen app don't share settings on iPhone
+      try { await db.auth.updateUser({ data: { app_icon: id } }); } catch {}
+    } }, el("img", { src: `icons/${id}-180.png`, alt: "" }), el("span", {}, name), on && el("b", {}, ic("done")));
+  }));
+  draw();
+  page("settings",
+    el("button", { type: "button", className: "backlink", onclick: settings }, ic("back"), "Settings"),
+    el("h1", {}, "App icon"),
+    el("p", { className: "hint" }, "Pick the icon for your home screen. Everyone picks their own."),
+    grid,
+    listGroup("To change the icon on your iPhone",
+      el("ol", { className: "iconsteps" },
+        el("li", {}, "Press and hold the app on your home screen, then tap ", el("b", {}, "Remove App"), "."),
+        el("li", {}, "Open ", el("b", {}, location.host + location.pathname), " in Safari and sign in."),
+        el("li", {}, "Tap ", el("b", {}, "Share"), ", then ", el("b", {}, "Add to Home Screen"), "."))),
+    el("p", { className: "hint" }, "Your recipes, diary and plans aren't touched. They're saved to your account."));
+}
+
 async function start() {
   say();
   const shared = new URLSearchParams(location.search).get("r");
   if (shared) return sharedView(shared);
   const { data } = await db.auth.getSession();
   if (!data.session) return login();
+  const saved = data.session.user?.user_metadata?.app_icon;
+  if (saved && saved !== appIcon && !new URLSearchParams(location.search).get("icon")) { appIcon = applyIcon(saved); localStorage.setItem("appIcon", appIcon); } // the account wins, so Safari matches what you picked in the app
   try { await load(); }
   catch { return app.replaceChildren(el("h2", {}, "Couldn't load your recipes"), btn("Try again", start, "primary")); }
   const link = sharedLink();
