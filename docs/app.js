@@ -785,6 +785,10 @@ const ICON = {
   calendar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
   people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6"/></svg>',
   pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  paste: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6v2.5H9zM8.5 11h7M8.5 15h7"/></svg>',
+  right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
 };
 // a small icon inside a button or line of text; "solid" fills it instead of outlining it
@@ -1298,44 +1302,72 @@ function pasteButton(target, tidy = t => t) {
   });
 }
 
-function add(prefill) {
-  const url = el("input", { type: "url", placeholder: "https://…", required: true, ariaLabel: "Recipe link" });
-  const go = el("button", { className: "primary" }, "Import");
-  const text = el("textarea", { rows: 6, required: true, ariaLabel: "Recipe text", placeholder: "Recipe name\n\nIngredients\n…\n\nMethod\n…" });
-  const card = (title, help, ...kids) => el("section", { className: "addcard" }, el("h2", {}, title), el("p", {}, help), ...kids);
-  page("add", el("h1", {}, "Add a recipe"), el("div", { className: "addgrid" },
-    card("From a link", "A recipe website, or a recipe someone shared with you.",
-    el("form", { onsubmit: async e => {
+// a tappable row in a grouped list, like iPhone Settings
+function listRow(text, { sub, value, icon, onclick, cls = "", arrow = !!onclick } = {}) {
+  const kids = [icon && el("span", { className: "rowicon" }, ic(icon)),
+    el("span", { className: "rowtext" }, el("span", {}, text), sub && el("small", {}, sub)),
+    value != null && el("span", { className: "rowvalue" }, String(value)), arrow && ic("right")].filter(Boolean);
+  return onclick ? el("button", { type: "button", className: "listrow " + cls, onclick }, ...kids)
+    : el("div", { className: "listrow " + cls }, ...kids);
+}
+const listGroup = (title, ...rows) => el("section", { className: "listgroup" }, title && el("h3", {}, title), el("div", {}, ...rows.filter(Boolean)));
+
+function textForm() {
+  const text = el("textarea", { rows: 10, required: true, ariaLabel: "Recipe text", placeholder: "Recipe name\n\nIngredients\n…\n\nMethod\n…" });
+  const d = modal(el("h2", {}, "Paste recipe text"), el("p", { className: "hint" }, "From a message, your notes or a website that won't import."),
+    el("form", { onsubmit: e => {
       e.preventDefault();
-      go.disabled = true; say("Importing…");
-      const link = url.value.trim();
-      const shareId = /[?&]r=([0-9a-f-]{36})/i.exec(link)?.[1];
-      if (shareId) {
-        const { data } = await db.rpc("shared_recipe", { link: shareId });
-        go.disabled = false;
-        if (!data?.[0]) return say("That share link isn't available");
-        const saved = await saveCopy(data[0]);
-        say("In your recipes"); return view(saved);
-      }
-      const { data, error } = await db.functions.invoke("import-recipe", { body: { url: link } });
+      d.close();
+      say("Check it's split up correctly, then press Save.");
+      edit(parseText(text.value));
+    } }, text, el("div", { className: "row actions" }, pasteButton(text), el("button", { className: "primary" }, "Sort it out"))));
+  text.focus();
+}
+
+function add(prefill) {
+  const canPaste = "readText" in (navigator.clipboard || {});
+  const url = el("input", { type: "url", placeholder: "or type it here: https://…", ariaLabel: "Recipe link", enterKeyHint: "go" });
+  const go = el("button", { className: "primary big" });
+  const label = () => go.replaceChildren(ic(url.value.trim() || !canPaste ? "link" : "paste"), url.value.trim() || !canPaste ? "Import" : "Paste link and import");
+  url.oninput = label; label();
+  const form = el("form", { noValidate: true, onsubmit: async e => {
+    e.preventDefault();
+    if (!url.value.trim() && canPaste) {
+      try {
+        const text = (await navigator.clipboard.readText()).trim();
+        const link = /https?:\/\/\S+/.exec(text)?.[0];
+        if (!link) return say(text ? "That isn't a link. Copy the recipe's link first." : "Nothing to paste yet. Copy the recipe's link first.");
+        url.value = link; label();
+      } catch { say("Couldn't read the clipboard. Press and hold in the box, then tap Paste."); return url.focus(); }
+    }
+    const link = url.value.trim();
+    if (!/^https?:\/\/\S+$/i.test(link)) { say("That doesn't look like a link. It should start with https://"); return url.focus(); }
+    go.disabled = true; say("Importing…");
+    const shareId = /[?&]r=([0-9a-f-]{36})/i.exec(link)?.[1];
+    if (shareId) {
+      const { data } = await db.rpc("shared_recipe", { link: shareId });
       go.disabled = false;
-      if (!go.isConnected) return; // they left this screen
-      if (error || data.error) {
-        say(friendly(data?.error || error));
-        return edit({ source_url: link });
-      }
-      say("Check it over, then press Save.");
-      edit({ ...data.recipe, source_url: link });
-    } }, url, el("div", { className: "row actions" }, pasteButton(url, t => /https?:\/\/\S+/.exec(t)?.[0] || t), go))),
-    card("From text", "Copied from a message, your notes or a website that won't import.",
-      el("form", { onsubmit: e => {
-        e.preventDefault();
-        const parsed = parseText(text.value);
-        say("Check it's split up correctly, then press Save.");
-        edit(parsed);
-      } }, text, el("div", { className: "row actions" }, pasteButton(text), el("button", { className: "primary" }, "Sort it out")))),
-    card("From scratch", "Fill in the boxes yourself.", btn("Type it in myself", () => edit({})))));
-  if (prefill) { url.value = prefill; url.form.requestSubmit(); }
+      if (!data?.[0]) return say("That share link isn't available");
+      const saved = await saveCopy(data[0]);
+      say("In your recipes"); return view(saved);
+    }
+    const { data, error } = await db.functions.invoke("import-recipe", { body: { url: link } });
+    go.disabled = false;
+    if (!go.isConnected) return; // they left this screen
+    if (error || data.error) {
+      say(friendly(data?.error || error));
+      return edit({ source_url: link });
+    }
+    say("Check it over, then press Save.");
+    edit({ ...data.recipe, source_url: link });
+  } }, go, url);
+  page("add", el("h1", {}, "Add a recipe"),
+    el("section", { className: "addhero" }, el("span", { className: "bigicon" }, ic("link")), el("h2", {}, "From a link"),
+      el("p", {}, "Copy the link from a recipe website, TikTok or Instagram, then tap below."), form),
+    listGroup("Other ways",
+      listRow("Paste recipe text", { icon: "paste", sub: "From a message, notes or a site that won't import", onclick: textForm }),
+      listRow("Type it in myself", { icon: "pencil", sub: "Fill in the boxes", onclick: () => edit({}) })));
+  if (prefill) { url.value = prefill; label(); form.requestSubmit(); }
 }
 
 const spinOptions = { fresh: false, quick: false };
@@ -1409,34 +1441,54 @@ async function backup() {
   say(`Saved ${recipes.length} recipes to your downloads as ${file.name}`);
 }
 
-const openGroups = new Set();
+const version = () => /[?&]v=(\d+)/.exec(document.querySelector("script[src*='app.js']")?.src || "")?.[1];
 function settings() {
-  const row = c => el("div", { className: "row" }, el("span", { style: "flex:1" }, c.name),
-    btn("Edit", async () => { if (await categoryForm(c)) settings(); }),
-    btn("Delete", async () => {
-      if (!confirm(`Delete "${c.name}"? Your recipes are kept.`)) return;
-      ok(await db.from("categories").delete().eq("id", c.id));
-      if (filter.cat === c.id) filter.cat = "all";
-      filter.picked.delete(c.id);
-      const y = scrollY;
-      await load(); settings(); scrollTo(0, y);
-    }));
-  page("settings", el("h1", {}, "Settings"), el("h3", {}, "Categories"),
-    btn("+ New category", async () => { const c = await categoryForm(); if (c) { openGroups.add(group(c)); settings(); } }, "primary"),
+  const who = listRow("Signed in as", { value: "…" });
+  db.auth.getSession().then(({ data }) => who.querySelector(".rowvalue").textContent = data.session?.user?.email || "");
+  page("settings", el("h1", {}, "Settings"),
+    listGroup("Recipes",
+      listRow("Categories", { value: categories.length, onclick: categoriesPage }),
+      listRow("Recipes saved", { value: recipes.length })),
+    listGroup("Your data", listRow("Download a backup", { sub: "Recipes, diary and plans", onclick: backup })),
+    listGroup("Account", who,
+      listRow("Sign out", { cls: "danger", arrow: false, onclick: async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; plan = []; login(); } })),
+    version() && el("p", { className: "version" }, `My Recipes · version ${version()}`));
+}
+
+function categoriesPage() {
+  const redraw = async () => { const y = scrollY; await load(); categoriesPage(); scrollTo(0, y); };
+  const row = c => {
+    const n = recipes.filter(r => r.category_ids?.includes(c.id)).length;
+    const r = listRow(c.name, { value: `${n} recipe${n === 1 ? "" : "s"}` });
+    const more = iconBtn("more", `More for ${c.name}: Edit, Delete`, () => menu(more, c.name, [
+      ["Edit", async () => { if (await categoryForm(c)) categoriesPage(); }],
+      ["Delete", async () => {
+        if (!confirm(`Delete "${c.name}"? Your recipes are kept.`)) return;
+        ok(await db.from("categories").delete().eq("id", c.id));
+        if (filter.cat === c.id) filter.cat = "all";
+        filter.picked.delete(c.id);
+        redraw();
+      }, "danger"]]), "plain");
+    r.append(more);
+    return r;
+  };
+  const backBtn = el("button", { type: "button", className: "backlink", onclick: settings }, ic("back"), "Settings");
+  const newBtn = el("button", { type: "button", className: "primary pill", onclick: async () => { if (await categoryForm()) categoriesPage(); } }, ic("plus"), "New");
+  page("settings", backBtn, el("div", { className: "listhead" }, el("h1", {}, "Categories"), newBtn),
+    !categories.length && el("p", { className: "hint" }, "No categories yet. Tap New to make one."),
     ...groups().map(g => {
       const items = categories.filter(c => group(c) === g);
-      return items.length > 0 && el("details", { open: openGroups.has(g), ontoggle: e => e.target.open ? openGroups.add(g) : openGroups.delete(g) },
-        el("summary", {}, `${g} (${items.length})`), ...items.map(row),
-        !BUILT_IN.includes(g) && btn("Rename this group", async () => {
-          const name = prompt("Rename group", g)?.trim();
-          if (!name) return;
-          const to = groups().find(x => x.toLowerCase() === name.toLowerCase()) || name;
-          for (const c of items) ok(await db.from("categories").update({ kind: to }).eq("id", c.id));
-          openGroups.add(to); await load(); settings();
-        }));
-    }),
-    el("h3", {}, "Your data"), btn("Download backup", backup),
-    el("h3", {}, "Account"), btn("Sign out", async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; plan = []; login(); }));
+      if (!items.length) return null;
+      const box = listGroup(g, ...items.map(row));
+      if (!BUILT_IN.includes(g)) box.querySelector("h3").append(btn("Rename", async () => {
+        const name = prompt("Rename group", g)?.trim();
+        if (!name) return;
+        const to = groups().find(x => x.toLowerCase() === name.toLowerCase()) || name;
+        for (const c of items) ok(await db.from("categories").update({ kind: to }).eq("id", c.id));
+        redraw();
+      }, "link"));
+      return box;
+    }));
 }
 
 nav.onclick = e => {
