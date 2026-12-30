@@ -24,8 +24,10 @@ function goBack() {
   to.render();
   scrollTo(0, to.y);
 }
+let titleWatch = null;
 function page(tab, ...kids) {
   listScreen = null;
+  titleWatch?.disconnect(); titleWatch = null;
   if (tab === "wheel" || tab === "add" || tab === "settings") back = null;
   wakeLock?.release(); wakeLock = null;
   document.querySelectorAll("dialog").forEach(d => d.remove());
@@ -117,6 +119,25 @@ function totalMinutes(r) {
   const parts = [minutes(r.prep_time), minutes(r.cook_time)].filter(m => m !== Infinity);
   return parts.length ? parts.reduce((a, b) => a + b) : Infinity;
 }
+// 75 -> "1 hr 15 min"
+const niceTime = m => m === Infinity ? "" : [m >= 60 && `${Math.floor(m / 60)} hr`, m % 60 && `${m % 60} min`].filter(Boolean).join(" ");
+// a little menu that opens under the button that opened it
+function menu(anchor, title, items) {
+  const box = anchor.getBoundingClientRect();
+  const d = el("dialog", { className: "menu", onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } },
+    el("div", { role: "menu", ariaLabel: title }, title && el("p", {}, title),
+      ...items.map(([text, action, cls = ""]) => {
+        const b = btn(text, () => { d.close(); action(); }, cls);
+        b.setAttribute("role", cls.includes("on") ? "menuitemradio" : "menuitem");
+        if (cls.includes("on")) { b.ariaChecked = "true"; b.append(ic("done")); }
+        return b;
+      })));
+  document.body.append(d);
+  d.style.top = `${box.bottom + 6}px`;
+  d.style.right = `${Math.max(8, innerWidth - box.right)}px`;
+  d.showModal();
+  return d;
+}
 const tried = r => log.some(x => x.recipe_id === r.id);
 const inCategory = (r, cat) => cat === "all" || (cat === "fav" ? r.favourite : cat === "try" ? !tried(r) : r.category_ids.includes(cat));
 
@@ -151,28 +172,58 @@ function categoryBoxes(chosen, onchange = () => {}) {
 }
 
 // ticks in the same group widen the results (Italian or Thai); different groups narrow them (Italian dinners)
-function matchesPicked(r) {
+function matchesPicked(r, picked = filter.picked) {
   return groups().every(g => {
-    const wanted = categories.filter(c => filter.picked.has(c.id) && group(c) === g);
+    const wanted = categories.filter(c => picked.has(c.id) && group(c) === g);
     return !wanted.length || wanted.some(c => r.category_ids.includes(c.id));
   });
 }
 
-function chips(current, pick) {
+// Categories first, then the quick filters, all on one line that scrolls sideways
+function chips(current, pick, search = filter.search) {
   const picked = categories.filter(c => filter.picked.has(c.id));
-  const open = () => {
-    const chosen = new Set(filter.picked);
-    const d = modal(el("h2", {}, "Categories"), categoryBoxes(chosen),
-      el("div", { className: "row actions sticky" },
-        btn("Clear", () => { filter.picked = new Set(); d.close(); pick(current); }, "left"),
-        btn("Show recipes", () => { filter.picked = chosen; d.close(); pick(current); }, "primary")));
-  };
+  const cats = el("button", { type: "button", className: "chip catbtn" + (picked.length ? " on" : ""), onclick: () => categorySheet(current, pick, search) },
+    ic("filter"), picked.length ? `Categories (${picked.length})` : "Categories", ic("chev"));
+  const quick = [["all", "All"], ["fav", "Favourites"], ["try", "Want to try"]].map(([id, name]) => {
+    const b = btn(name, () => { if (id === "all") filter.picked.clear(); pick(id); }, "chip" + (current === id ? " on" : ""));
+    if (id === "fav") b.prepend(ic("heart", true));
+    b.ariaPressed = String(current === id);
+    return b;
+  });
   return el("div", null,
-    el("div", { className: "row" }, ...[["all", "All"], ["fav", "♥ Favourites"], ["try", "Want to try"]]
-      .map(([id, name]) => btn(name, () => { if (id === "all") filter.picked.clear(); pick(id); }, "chip" + (current === id ? " on" : ""))),
-      btn(picked.length ? `Categories (${picked.length}) ▾` : "Categories ▾", open, "chip" + (picked.length ? " on" : ""))),
+    el("div", { className: "chips" }, cats, el("span", { className: "divider", ariaHidden: "true" }), ...quick),
     picked.length > 0 && el("div", { className: "row" }, ...picked.map(c =>
       btn(c.name + " ✕", () => { filter.picked.delete(c.id); pick(current); }, "chip"))));
+}
+
+// slides up from the bottom; tap categories on and off, and the button says how many recipes you'll get
+function categorySheet(current, pick, search) {
+  const chosen = new Set(filter.picked);
+  const sizes = new Map(categories.map(c => [c.id, recipes.filter(r => r.category_ids.includes(c.id)).length]));
+  const body = el("div", { className: "catbody" });
+  const show = el("button", { type: "button", className: "primary", onclick: () => { filter.picked = chosen; d.close(); pick(current); } });
+  const draw = () => {
+    body.replaceChildren(...groups().map(g => {
+      const items = categories.filter(c => group(c) === g);
+      return items.length > 0 && el("section", {}, el("h3", {}, g), el("div", { className: "catchips" }, ...items.map(c => {
+        const on = chosen.has(c.id);
+        const b = el("button", { type: "button", className: "chip" + (on ? " on" : ""), ariaPressed: String(on),
+          onclick: () => { on ? chosen.delete(c.id) : chosen.add(c.id); draw(); } },
+          on && ic("done"), g === "Cuisines" ? c.name.replace(/\s+cuisine$/i, "") : c.name, el("small", {}, sizes.get(c.id)));
+        return b;
+      })));
+    }).filter(Boolean));
+    const n = recipes.filter(r => inCategory(r, current) && matchesPicked(r, chosen) && matchesSearch(r, search)).length;
+    show.textContent = n ? `Show ${n} recipe${n === 1 ? "" : "s"}` : "Nothing matches";
+    show.disabled = !n;
+  };
+  const d = el("dialog", { className: "sheet cats", onclose: () => d.remove(), onclick: e => { if (e.target === d) d.close(); } },
+    el("div", {}, el("i", { className: "grab", ariaHidden: "true" }),
+      el("header", {}, el("h2", {}, "Categories"), btn("Clear", () => { chosen.clear(); draw(); })),
+      body, el("footer", {}, show)));
+  draw();
+  document.body.append(d);
+  d.showModal();
 }
 
 // looks in the name, ingredients and category names
@@ -220,11 +271,12 @@ function wordSearch(state, onchange) {
     if (e.key === "Enter") { e.preventDefault(); add([input.value]); state.text = input.value = ""; update(); }
   };
   update();
-  return el("div", null, el("div", { className: "search" }, input, clear), help, tags);
+  return el("div", null, el("div", { className: "search" }, ic("search"), input, clear), help, tags);
 }
 
+const SORTS = [["new", "Recently saved"], ["old", "Oldest saved"], ["az", "A to Z"], ["za", "Z to A"], ["quick", "Quickest"]];
 function home() {
-  const grid = el("div", { className: "grid" });
+  const grid = el("div", { className: "grid" }), count = el("p", { className: "count" });
   const sorts = {
     new: (a, b) => b.created_at.localeCompare(a.created_at),
     old: (a, b) => a.created_at.localeCompare(b.created_at),
@@ -236,22 +288,25 @@ function home() {
     const found = recipes
       .filter(r => inCategory(r, filter.cat) && matchesPicked(r) && matchesSearch(r, filter.search))
       .sort(sorts[filter.sort]);
+    count.textContent = found.length === recipes.length ? `${recipes.length} recipe${recipes.length === 1 ? "" : "s"}` : `${found.length} of ${recipes.length} recipes`;
     grid.replaceChildren(...found.map(r => el("div", { className: "card", onclick: () => view(r) },
       picture(r, "pic"),
-      el("span", {}, el("strong", {}, r.title), el("small", {}, r.total_time || "")),
-      el("button", { className: "heart", type: "button", ariaLabel: "Favourite", textContent: r.favourite ? "♥" : "♡",
+      el("span", {}, el("strong", {}, r.title), cardTime(r) && el("small", {}, ic("clock"), cardTime(r))),
+      el("button", { className: "heart", type: "button", ariaLabel: "Favourite", ariaPressed: String(!!r.favourite), textContent: r.favourite ? "♥" : "♡",
         style: "background:none;border:0", onclick: async e => { e.stopPropagation(); await toggleFavourite(r); draw(); } }))));
     if (!found.length) grid.replaceChildren(el("p", {}, recipes.length ? "Nothing matches." : "No recipes yet. Tap Add to save your first."));
   };
-  const sort = el("select", { ariaLabel: "Sort", onchange: () => { filter.sort = sort.value; draw(); } },
-    ...[["new", "Recently saved"], ["old", "Oldest saved"], ["az", "A to Z"], ["za", "Z to A"], ["quick", "Quickest"]]
-      .map(([value, text]) => el("option", { value }, text)));
-  sort.value = filter.sort;
-  page("home", el("h1", {}, "My Recipes"),
+  const label = () => SORTS.find(([k]) => k === filter.sort)[1];
+  const sort = el("button", { type: "button", className: "sortbtn", ariaLabel: `Sort: ${label()}`,
+    onclick: () => menu(sort, "Sort by", SORTS.map(([k, text]) => [text, () => { filter.sort = k; home(); }, k === filter.sort ? "on" : ""])) },
+    ic("sort"), label());
+  page("home", el("div", { className: "listhead" }, el("div", null, el("h1", {}, "My Recipes"), count), sort),
     wordSearch(filter.search, () => draw()),
-    chips(filter.cat, id => { filter.cat = id; home(); }), sort, grid);
+    chips(filter.cat, id => { filter.cat = id; home(); }), grid);
   listScreen = home;
 }
+// what the card shows: the total time, or prep + cook
+const cardTime = r => r.total_time || niceTime(totalMinutes(r));
 
 function shareText(r) {
   return [r.title, r.servings && "Serves: " + r.servings, "", "Ingredients", r.ingredients, "", "Method", r.steps,
@@ -648,6 +703,7 @@ const shown = line => unitChoice.uk ? toUK(line) : line;
 // ingredients and method side by side, with the units switch above when it would change something
 function recipeColumns(r) {
   const ingredients = ingredientsSection(r), method = tickList("ol", stepLines(r.steps));
+  method.className = "steps";
   const redraw = () => {
     ingredients.draw();
     stepLines(r.steps).forEach((x, i) => method.children[i].textContent = shown(x));
@@ -656,13 +712,13 @@ function recipeColumns(r) {
   const differs = [...lines(r.ingredients), ...lines(r.steps)].some(x => toUK(x) !== x);
   redraw();
   return [differs && el("label", { className: "check" }, box, "UK units (g, ml, °C)"),
-    el("div", { className: "columns" }, ingredients, el("section", {}, el("h3", {}, "Method"), method))];
+    el("div", { className: "columns" }, ingredients, el("section", { className: "box" }, el("h3", {}, "Method"), method))];
 }
 
 function ingredientsSection(r) {
   const base = parseInt(/\d+/.exec(r.servings || "")?.[0]) || 0;
   let serves = base, factor = 1;
-  const done = new Set(), list = el("ul"), controls = el("div", { className: "row scaler" });
+  const done = new Set(), list = el("ul", { className: "ings" }), controls = el("div", { className: "scaler" });
   const note = el("small", {}, "Amounts at the start of a line are scaled. Check the method, tin sizes and timings yourself.");
   const draw = () => {
     factor = base ? serves / base : factor;
@@ -672,8 +728,8 @@ function ingredientsSection(r) {
     if (base) {
       const less = btn("−", () => { serves--; draw(); }), more = btn("+", () => { serves++; draw(); });
       less.ariaLabel = "Fewer servings"; more.ariaLabel = "More servings"; less.disabled = serves <= 1;
-      controls.replaceChildren(el("span", {}, "Serves"), less, el("strong", {}, serves), more,
-        ...(serves === base ? [] : [btn("Reset", () => { serves = base; draw(); })]));
+      controls.replaceChildren(el("div", { className: "stepper" }, less, el("span", {}, "Serves ", el("strong", {}, serves)), more),
+        ...(serves === base ? [] : [btn("Reset", () => { serves = base; draw(); }, "reset")]));
     } else {
       controls.replaceChildren(el("span", {}, "Scale"), ...[[.5, "½×"], [1, "1×"], [2, "2×"], [3, "3×"]]
         .map(([f, text]) => btn(text, () => { factor = f; draw(); }, "chip" + (factor === f ? " on" : ""))));
@@ -695,9 +751,9 @@ function ingredientsSection(r) {
       else say("Couldn't copy the list on this device.");
     }
   }, "toreminders");
-  const hint = el("small", {}, "Tick what you already have, and only the rest is sent.");
-  return Object.assign(el("section", {}, el("h3", {}, "Ingredients"), controls, note, list,
-    ...(lines(r.ingredients).length ? [el("div", { className: "row" }, toReminders), hint] : [])), { draw });
+  toReminders.prepend(ic("list"));
+  return Object.assign(el("section", { className: "box" }, el("div", { className: "boxhead" }, el("h3", {}, "Ingredients"), controls), note, list,
+    ...(lines(r.ingredients).length ? [el("div", { className: "boxfoot" }, el("small", {}, "Tick what you have, and only the rest is sent"), toReminders)] : [])), { draw });
 }
 
 // ---- nutrition, per serving
@@ -717,7 +773,22 @@ const ICON = {
   timer: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
   bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>',
   done: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+  sort: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4v16M4 8l4-4 4 4M16 20V4M12 16l4 4 4-4"/></svg>',
+  filter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></svg>',
+  chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>',
+  back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 13v6h14v-6"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+  people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M21 20a6 6 0 0 0-4-5.6"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  list: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
 };
+// a small icon inside a button or line of text; "solid" fills it instead of outlining it
+const ic = (name, solid) => el("span", { className: "ic" + (solid ? " solid" : ""), innerHTML: ICON[name] });
 const iconBtn = (icon, label, onclick, cls = "round") =>
   Object.assign(el("button", { type: "button", className: cls + " icon", onclick, innerHTML: ICON[icon] }), { ariaLabel: label });
 
@@ -939,44 +1010,71 @@ function cookMode(r) {
 function view(r) {
   r = recipes.find(x => x.id === r.id) || r; // the latest copy, so changes made after a reload stick
   if (listScreen) back = { render: listScreen, y: scrollY };
-  const heart = btn(r.favourite ? "♥ Favourite" : "♡ Favourite", async () => {
-    await toggleFavourite(r); heart.textContent = r.favourite ? "♥ Favourite" : "♡ Favourite";
-  });
-  const facts = [["Prep", r.prep_time], ["Cook", r.cook_time], ["Total", r.total_time], ["Serves", r.servings]].filter(f => f[1]);
+  const round = (icon, label, onclick, solid) => {
+    const b = el("button", { type: "button", className: "over", ariaLabel: label, onclick }, ic(icon, solid));
+    return b;
+  };
+  const heart = round("heart", r.favourite ? "Remove from favourites" : "Add to favourites", async () => {
+    await toggleFavourite(r);
+    heart.replaceChildren(ic("heart", r.favourite)); heart.classList.toggle("fav", r.favourite);
+    heart.ariaLabel = r.favourite ? "Remove from favourites" : "Add to favourites";
+  }, r.favourite);
+  heart.classList.toggle("fav", !!r.favourite);
+  const more = round("more", "More: edit or delete", () => menu(more, "", [
+    ["Edit recipe", () => edit(r)],
+    ["Delete recipe", async () => {
+      if (!confirm("Delete this recipe?")) return;
+      ok(await db.from("recipes").delete().eq("id", r.id));
+      await load(); goBack();
+    }, "danger"]]), true);
+  const bar = el("div", { className: "overbar" }, round("back", "Back", goBack),
+    el("div", { className: "overgroup" }, heart, round("share", "Share", () => shareMenu(r)), more));
   const awake = el("input", { type: "checkbox", onchange: async () => {
     try {
       if (awake.checked) wakeLock = await navigator.wakeLock.request("screen");
       else await wakeLock?.release();
     } catch { awake.checked = false; say("Your phone wouldn't keep the screen on"); }
   } });
-  const names = categories.filter(c => r.category_ids.includes(c.id)).map(c => c.name).join(" · ");
+  const cats = categories.filter(c => r.category_ids.includes(c.id));
   const made = log.filter(x => x.recipe_id === r.id); // newest first
+  const madeToday = made.find(x => x.cooked_on === today());
+  const planned = plan.find(p => p.recipe_id === r.id && p.planned_on >= today());
   const hasSteps = lines(r.steps).length > 0;
+  const time = cardTime(r), parts = [r.prep_time && `${r.prep_time} prep`, r.cook_time && `${r.cook_time} cook`].filter(Boolean);
+  const serves = r.servings ? (/^\d/.test(r.servings) ? `Serves ${r.servings}` : r.servings) : "";
+  const cook = () => cookMode(r);
+  const action = (icon, text, onclick, cls = "") => el("button", { type: "button", className: cls, onclick }, ic(icon), text);
+  const title = el("h1", { className: "title" }, r.title);
+  const mini = el("div", { className: "minibar", ariaHidden: "true" }, el("button", { type: "button", className: "over", tabIndex: -1, onclick: goBack }, ic("back")),
+    el("strong", {}, r.title), hasSteps && el("button", { type: "button", className: "primary", tabIndex: -1, onclick: cook }, ic("play", true), "Cook"));
   page("home",
-    el("div", { className: "row" }, btn("‹ Back", goBack), heart, btn("Share", () => shareMenu(r)), btn("Edit", () => edit(r))),
-    el("h2", {}, r.title), el("p", {}, names), r.image && picture(r, "hero"),
-    hasSteps && btn("▶ Start cooking", () => cookMode(r), "primary cookstart"),
-    el("div", { className: "made" },
-      ...(made.some(x => x.cooked_on === today())
-        ? [btn("✓ Logged today · Edit", () => logForm(made.find(x => x.cooked_on === today()), () => view(r)), "logged"),
-           btn("+ Add another date", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)))]
-        : [btn("I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), hasSteps ? "" : "primary")]),
-      btn("📅 Plan", () => planForm(r, () => view(r))),
-      el("span", {}, made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet")),
-    ...plan.filter(p => p.recipe_id === r.id && p.planned_on >= today()).slice(0, 1).map(p => el("p", { className: "hint" }, `Planned for ${niceDate(p.planned_on)}`)),
-    el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", {}, el("small", {}, k), v))),
-    r.tweaks ? el("div", { className: "tweaks" }, el("strong", {}, "My tweaks"), el("p", { className: "pre" }, r.tweaks), btn("Edit tweaks", () => tweaksForm(r, () => view(r))))
-      : el("p", {}, btn("+ Add a tweak", () => tweaksForm(r, () => view(r)))),
-    "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
-    ...recipeColumns(r),
-    nutritionBox(r),
-    r.notes && el("h3", {}, "Notes"), el("p", { className: "pre" }, r.notes || ""),
-    /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page")),
-    btn("Delete recipe", async () => {
-      if (!confirm("Delete this recipe?")) return;
-      ok(await db.from("recipes").delete().eq("id", r.id));
-      await load(); goBack();
-    }));
+    el("div", { className: "herowrap" + (r.image ? "" : " noimg") }, r.image && picture(r, "hero"), bar),
+    el("div", { className: "recipebody" },
+      cats.length > 0 && el("div", { className: "pills" }, ...cats.map(c => el("span", {}, c.name))),
+      title,
+      (time || serves) && el("div", { className: "meta" },
+        time && el("span", {}, ic("clock"), el("span", {}, el("strong", {}, time), parts.length ? ` · ${parts.join(", ")}` : "")),
+        serves && el("span", {}, ic("people"), serves)),
+      hasSteps && el("button", { type: "button", className: "primary cookstart", onclick: cook }, ic("play", true), "Start cooking"),
+      el("div", { className: "made" },
+        madeToday ? action("done", "Made today", () => logForm(madeToday, () => view(r)), "logged")
+          : action("done", "I made this", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r))),
+        action("calendar", "Plan", () => planForm(r, () => view(r)))),
+      el("p", { className: "status" },
+        made.length ? `Made ${made.length === 1 ? "once" : made.length + " times"} · last on ${niceDate(made[0].cooked_on)}` : "Not made yet",
+        planned ? ` · Planned for ${niceDate(planned.planned_on)}` : "",
+        madeToday && el("span", {}, " · ", btn("Add another date", () => logForm({ recipe_id: r.id, title: r.title }, () => view(r)), "link"))),
+      r.tweaks ? el("div", { className: "tweaks" }, el("strong", {}, "My tweaks"), el("p", { className: "pre" }, r.tweaks), btn("Edit tweaks", () => tweaksForm(r, () => view(r))))
+        : action("pencil", "Add a tweak for next time", () => tweaksForm(r, () => view(r)), "addtweak"),
+      "wakeLock" in navigator && el("label", { className: "check" }, awake, "Keep screen on while cooking"),
+      ...recipeColumns(r),
+      nutritionBox(r),
+      r.notes && el("h3", {}, "Notes"), r.notes && el("p", { className: "pre" }, r.notes),
+      /^https?:\/\//i.test(r.source_url || "") && el("p", {}, el("a", { href: r.source_url, target: "_blank", rel: "noopener" }, "Original page"))),
+    mini);
+  // a slim bar with the name and a Cook button once the title scrolls away (phones only, see style.css)
+  titleWatch = new IntersectionObserver(([e]) => mini.classList.toggle("show", !e.isIntersecting && e.boundingClientRect.top < 0));
+  titleWatch.observe(title);
 }
 
 async function uploadPhoto(file) {
@@ -1294,7 +1392,7 @@ function wheel(cat = "all") {
     spin.disabled = !pool.length;
     draw();
   }
-  page("wheel", el("h1", {}, "What shall we cook?"), wordSearch(spinSearch, refresh), chips(cat, wheel),
+  page("wheel", el("h1", {}, "What shall we cook?"), wordSearch(spinSearch, refresh), chips(cat, wheel, spinSearch),
     count, el("div", { className: "wheelbox" }, canvas), el("div", { className: "row center" }, spin),
     el("div", null, option("fresh", "Skip anything made in the last 2 weeks"), option("quick", "30 minutes or less")));
 }
