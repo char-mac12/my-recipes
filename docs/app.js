@@ -110,6 +110,13 @@ function minutes(t) {
   const h = /(\d+)\s*h/i.exec(t || ""), m = /(\d+)\s*m/i.exec(t || "");
   return h || m ? (h ? h[1] * 60 : 0) + (m ? +m[1] : 0) : Infinity;
 }
+// total time, or prep + cook when only those are filled in
+function totalMinutes(r) {
+  const total = minutes(r.total_time);
+  if (total !== Infinity) return total;
+  const parts = [minutes(r.prep_time), minutes(r.cook_time)].filter(m => m !== Infinity);
+  return parts.length ? parts.reduce((a, b) => a + b) : Infinity;
+}
 const tried = r => log.some(x => x.recipe_id === r.id);
 const inCategory = (r, cat) => cat === "all" || (cat === "fav" ? r.favourite : cat === "try" ? !tried(r) : r.category_ids.includes(cat));
 
@@ -223,7 +230,7 @@ function home() {
     old: (a, b) => a.created_at.localeCompare(b.created_at),
     az: (a, b) => a.title.localeCompare(b.title),
     za: (a, b) => b.title.localeCompare(a.title),
-    quick: (a, b) => minutes(a.total_time) - minutes(b.total_time) || 0,
+    quick: (a, b) => totalMinutes(a) - totalMinutes(b) || 0,
   };
   const draw = () => {
     const found = recipes
@@ -560,7 +567,9 @@ function wrapped(year) {
 }
 
 const lines = t => (t || "").split("\n").map(x => x.trim()).filter(Boolean);
-const tickList = (tag, text) => el(tag, {}, ...lines(text).map(x => el("li", { onclick: e => e.currentTarget.classList.toggle("done") }, x)));
+// "1. Boil the pasta" -> "Boil the pasta", since the list numbers the steps itself
+const stepLines = t => lines(t).map(s => s.replace(/^(?:step\s*)?\d+\s*(?:[.)]|:)(?!\d)\s*/i, "")).filter(Boolean);
+const tickList = (tag, items) => el(tag, {}, ...items.map(x => el("li", { onclick: e => e.currentTarget.classList.toggle("done") }, x)));
 
 // ---- serving scaler: changes the number at the start of each ingredient line
 const FRACTIONS = { "¼": .25, "½": .5, "¾": .75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": .125 };
@@ -638,10 +647,10 @@ const shown = line => unitChoice.uk ? toUK(line) : line;
 
 // ingredients and method side by side, with the units switch above when it would change something
 function recipeColumns(r) {
-  const ingredients = ingredientsSection(r), method = tickList("ol", r.steps);
+  const ingredients = ingredientsSection(r), method = tickList("ol", stepLines(r.steps));
   const redraw = () => {
     ingredients.draw();
-    lines(r.steps).forEach((x, i) => method.children[i].textContent = shown(x));
+    stepLines(r.steps).forEach((x, i) => method.children[i].textContent = shown(x));
   };
   const box = el("input", { type: "checkbox", checked: unitChoice.uk, onchange: () => { unitChoice.uk = box.checked; redraw(); } });
   const differs = [...lines(r.ingredients), ...lines(r.steps)].some(x => toUK(x) !== x);
@@ -773,7 +782,7 @@ function ingredientsUsed(step, names) {
 }
 
 function cookMode(r) {
-  const steps = lines(r.steps).map(s => s.replace(/^(?:step\s*)?\d+\s*(?:[.)]|:)(?!\d)\s*/i, ""));
+  const steps = stepLines(r.steps);
   const ingredients = lines(r.ingredients), names = ingredients.map(ingredientNames);
   const used = steps.map(s => ingredientsUsed(s, names));
   const link = cookLink || { factor: () => 1, done: new Set(), redraw() {} };
@@ -928,6 +937,7 @@ function cookMode(r) {
 }
 
 function view(r) {
+  r = recipes.find(x => x.id === r.id) || r; // the latest copy, so changes made after a reload stick
   if (listScreen) back = { render: listScreen, y: scrollY };
   const heart = btn(r.favourite ? "♥ Favourite" : "♡ Favourite", async () => {
     await toggleFavourite(r); heart.textContent = r.favourite ? "♥ Favourite" : "♡ Favourite";
@@ -1083,7 +1093,7 @@ function edit(r) {
     el("label", {}, label, inputs[key] = el(tag, { value: r[key] || "", ...props }));
   const timeField = (key, label) => {
     const input = inputs[key] = el("input", { type: "hidden", value: r[key] || "" });
-    const button = btn(input.value || "Set time", () => timePicker(label, input.value, v => { input.value = v; button.textContent = v || "Set time"; }), "time");
+    const button = btn(input.value || "Set time", () => timePicker(label, input.value, v => { changed ||= v !== input.value; input.value = v; button.textContent = v || "Set time"; }), "time");
     button.ariaLabel = label;
     return el("div", null, el("p", {}, label), button, input);
   };
@@ -1151,6 +1161,7 @@ function parseText(text) {
     let line = raw.replace(bullet, "").trim();
     if (!line) continue;
     if (/^step\s*\d+\s*:?$/i.test(line)) continue;
+    if (/^(?:#[\p{L}\p{N}_]+[\s,]*)+$/u.test(line)) continue; // hashtags from a social media caption
     const bare = line.replace(/[#*_:]+/g, "").trim();
     const found = bare.length < 40 && heading.find(([, pattern]) => pattern.test(bare));
     if (found) { section = found[0]; continue; }
@@ -1276,7 +1287,7 @@ function wheel(cat = "all") {
   function refresh() {
     pool = recipes.filter(r => inCategory(r, cat) && matchesPicked(r) && matchesSearch(r, spinSearch)
       && !(spinOptions.fresh && log.some(x => x.recipe_id === r.id && x.cooked_on > cutoff))
-      && !(spinOptions.quick && minutes(r.total_time) > 30));
+      && !(spinOptions.quick && totalMinutes(r) > 30));
     count.textContent = pool.length ? `${pool.length} recipe${pool.length === 1 ? "" : "s"} on the wheel` : "Nothing matches. Try removing a word or a filter.";
     if (spinning) return;
     shown = [...pool].sort(() => Math.random() - 0.5).slice(0, 16);
