@@ -1656,7 +1656,7 @@ function sharedLink() {
 }
 
 // ---- app icon: each person picks their own; the phone reads it when the app is added to the home screen
-const APP_ICONS = [["pot", "Cooking pot"], ["book", "Cookbook"], ["bowl", "Mixing bowl"], ["noodle-red", "Noodle bowl, red"], ["noodle-teal", "Noodle bowl, teal"]];
+const APP_ICONS = [["pot", "Cooking pot"], ["book", "Cookbook"], ["bowl", "Mixing bowl"], ["noodle-red", "Noodle bowl, red"], ["noodle-teal", "Noodle bowl, teal"], ["classic", "Original"]];
 const iconName = id => (APP_ICONS.find(x => x[0] === id) || APP_ICONS[0])[1];
 function applyIcon(id) {
   if (!APP_ICONS.some(x => x[0] === id)) id = "pot";
