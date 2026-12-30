@@ -12,11 +12,11 @@ function el(tag, props = {}, ...kids) {
 }
 const btn = (text, onclick, cls = "") => el("button", { type: "button", textContent: text, onclick, className: cls });
 let msgTimer;
-function say(text) {
+function say(text, ms = 5000) {
   const m = document.getElementById("msg");
   clearTimeout(msgTimer);
   m.textContent = text || ""; m.hidden = !text;
-  if (text) msgTimer = setTimeout(() => m.hidden = true, 5000);
+  if (text) msgTimer = setTimeout(() => m.hidden = true, ms);
 }
 let listScreen = null, back = null; // the list you're on, and where "Back" should return to
 function goBack() {
@@ -672,7 +672,23 @@ function ingredientsSection(r) {
   };
   draw();
   cookLink = { factor: () => factor, done, redraw: draw }; // cooking mode uses the same scale and ticks
-  return Object.assign(el("section", {}, el("h3", {}, "Ingredients"), controls, note, list), { draw });
+  // copies the ingredients you still need; pasting a list into Reminders makes one reminder per line
+  const toReminders = btn("Send to Reminders", async () => {
+    const need = lines(r.ingredients).map((x, i) => [x, i]).filter(([x, i]) => !done.has(i) && !/:$/.test(x))
+      .map(([x]) => shown(scaleLine(x, factor)).replace(/\s*\(£?(?:\d+p|\d+\.\d\d)\)/g, "").trim());
+    if (!need.length) return say("Everything's ticked off, so there's nothing to send.");
+    const text = need.join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      say(`Copied ${need.length} ingredient${need.length === 1 ? "" : "s"}. Open Reminders, go into a list, tap a new line and paste. Each one becomes its own reminder.`, 12000);
+    } catch {
+      if (navigator.share) navigator.share({ title: r.title, text }).catch(() => {});
+      else say("Couldn't copy the list on this device.");
+    }
+  }, "toreminders");
+  const hint = el("small", {}, "Tick what you already have, and only the rest is sent.");
+  return Object.assign(el("section", {}, el("h3", {}, "Ingredients"), controls, note, list,
+    ...(lines(r.ingredients).length ? [el("div", { className: "row" }, toReminders), hint] : [])), { draw });
 }
 
 // ---- nutrition, per serving

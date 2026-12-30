@@ -27,6 +27,7 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 
 **Cooking**
 - Cooking mode: one step at a time in big text, with timers that start from the step ("bake for 35 minutes")
+- Send to Reminders: copies the ingredients you still need (ticked ones are left out), ready to paste into an Apple Reminders list
 - Change the servings and the ingredients scale to match
 - Switch cups, ounces and °F to grams, ml and °C
 - Keep the screen on, and tick off ingredients and steps
