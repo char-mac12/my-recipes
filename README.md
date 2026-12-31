@@ -37,7 +37,7 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 - A diary of what you made, with photos and ratings
 - A calendar for planning meals
 - A yearly round-up of your cooking
-- Download a backup of everything
+- Download a backup, and restore anything missing from it
 
 ## How it's built
 

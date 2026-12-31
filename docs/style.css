@@ -499,3 +499,4 @@ body:has(.fab) #msg{--gap:160px}
 body:has(#nav[hidden]) #msg{--gap:16px}
 @keyframes msgin{from{opacity:0;transform:translateY(10px)}}
 @media(min-width:760px){#msg,body:has(.fab) #msg{--gap:24px}}
+.restorelist{margin:8px 0;padding-left:22px;line-height:1.7}

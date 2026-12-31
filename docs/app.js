@@ -667,7 +667,6 @@ function wrapped(year) {
   const rated = all.filter(d => d.rating).sort((a, b) => b.rating - a.rating).slice(0, 3);
   const pictured = all.filter(d => d.image);
   const saved = recipes.filter(r => new Date(r.created_at).getFullYear() === +year).length;
-  const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
   // opens the recipe when there still is one
   const open = (d, cls, ...kids) => d.recipe ? el("button", { type: "button", className: cls, onclick: () => view(d.recipe) }, ...kids) : el("div", { className: cls }, ...kids);
   const row = (d, detail) => open(d, "listrow dishrow", thumb(d.image), el("span", { className: "rowtext" }, el("span", {}, d.title), detail), d.recipe && ic("right"));
@@ -1622,6 +1621,123 @@ async function backup() {
   say(`Saved ${recipes.length} recipes to your downloads as ${file.name}`);
 }
 
+// ---- restore: adds back what's missing from a backup, and never changes or deletes what's already there
+const text = v => typeof v === "string" ? v : "";
+const list = v => Array.isArray(v) ? v.filter(x => x && typeof x === "object" && typeof x.id === "string") : [];
+const same = (...parts) => parts.map(p => text(p).trim().toLowerCase()).join("|");
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+
+// Works out what to add. `me` is the signed-in account's id
+async function planRestore(saved, me) {
+  // A backup from another account gets new ids, always the same ones, so restoring twice can't make doubles
+  const newId = async id => {
+    const b = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(me + id)));
+    return [...b.slice(0, 16)].map(x => x.toString(16).padStart(2, "0")).join("").replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
+  };
+  const idFor = x => x.user_id === me ? x.id : newId(x.id);
+  const when = d => isNaN(Date.parse(d)) ? new Date().toISOString() : d;
+  const add = { categories: [], recipes: [], cook_log: [], meal_plan: [] }, relink = [];
+
+  // matches rows by id, or by what they say, and notes which id each saved row now has
+  const sort = async (rows, current, key, make) => {
+    const ids = new Map(), byId = new Set(current.map(x => x.id)), byKey = new Map(current.map(x => [key(x), x.id]));
+    const added = [];
+    for (const x of rows) {
+      const id = await idFor(x), have = byId.has(id) ? id : byKey.get(key(x));
+      ids.set(x.id, have || id);
+      if (!have) { added.push(make(x, id)); byId.add(id); byKey.set(key(x), id); }
+    }
+    return [ids, added];
+  };
+  let catIds, recipeIds;
+  [catIds, add.categories] = await sort(list(saved.categories).filter(c => text(c.name).trim()), categories, c => same(c.name),
+    (c, id) => ({ id, name: c.name, kind: text(c.kind) || null }));
+  [recipeIds, add.recipes] = await sort(list(saved.recipes).filter(r => text(r.title).trim()), recipes, r => same(r.title, r.ingredients, r.steps),
+    (r, id) => ({ id, title: r.title, favourite: r.favourite === true, created_at: when(r.created_at),
+      ...Object.fromEntries(["image", "source_url", "servings", "prep_time", "cook_time", "total_time", "ingredients", "steps", "notes", "tweaks"].map(k => [k, text(r[k])])),
+      nutrition: r.nutrition && typeof r.nutrition === "object" ? r.nutrition : {},
+      category_ids: [...new Set((Array.isArray(r.category_ids) ? r.category_ids : []).map(c => catIds.get(c)).filter(Boolean))] }));
+
+  const dated = async (table, rows, current, day, make) => {
+    const now = new Map(current.map(x => [x.id, x]));
+    for (const x of list(rows)) {
+      if (!/^\d{4}-\d\d-\d\d$/.test(x[day]) || isNaN(Date.parse(x[day])) || !text(x.title)) continue;
+      const id = await idFor(x), recipe_id = recipeIds.get(x.recipe_id) || null, have = now.get(id);
+      if (!have) { add[table].push({ id, recipe_id, title: x.title, [day]: x[day], created_at: when(x.created_at), ...make(x) }); now.set(id, x); }
+      // deleting a recipe unhooks its diary entries and plans, so hook them up again
+      else if (!have.recipe_id && recipe_id) relink.push({ table, id, recipe_id });
+    }
+  };
+  await dated("cook_log", saved.diary, log, "cooked_on",
+    x => ({ rating: [1, 2, 3, 4, 5].includes(x.rating) ? x.rating : null, note: text(x.note), photo: text(x.photo) || null }));
+  await dated("meal_plan", saved.plan, plan, "planned_on", () => ({}));
+  return { add, relink };
+}
+
+async function runRestore({ add, relink }, progress) {
+  const total = Object.values(add).reduce((n, rows) => n + rows.length, 0) + relink.length;
+  let done = 0;
+  const step = n => progress(Math.round(100 * (done += n) / total));
+  for (const table of ["categories", "recipes", "cook_log", "meal_plan"]) {
+    for (let i = 0; i < add[table].length; i += 100) {
+      const rows = add[table].slice(i, i + 100);
+      ok(await db.from(table).upsert(rows, { onConflict: "id", ignoreDuplicates: true })); // skips any that already exist
+      step(rows.length);
+    }
+  }
+  for (const { table, id, recipe_id } of relink) {
+    ok(await db.from(table).update({ recipe_id }).eq("id", id).is("recipe_id", null));
+    step(1);
+  }
+}
+
+function restore() {
+  const input = el("input", { type: "file", accept: ".json,application/json", hidden: true });
+  input.onchange = async () => {
+    const file = input.files[0];
+    input.remove();
+    if (!file) return;
+    let saved;
+    try { saved = JSON.parse(await file.text()); } catch { /* not a backup */ }
+    if (!Array.isArray(saved?.recipes) || !Array.isArray(saved.categories)) return say("That isn't a My Recipes backup. Look for my-recipes-backup.json.");
+    try {
+      say("Checking the backup…");
+      await load(); // so it compares with what you have right now
+      const { data } = await db.auth.getSession();
+      restoreForm(await planRestore(saved, data.session.user.id));
+    } catch (e) { say(friendly(e)); }
+  };
+  document.body.append(input); // iPhones ignore a file picker that isn't on the page
+  input.click();
+}
+
+function restoreForm(work) {
+  const { add, relink } = work;
+  const counts = [[add.recipes, "recipe"], [add.cook_log, "diary entry", "diary entries"], [add.meal_plan, "planned meal"], [add.categories, "category", "categories"]]
+    .filter(([rows]) => rows.length).map(([rows, ...names]) => plural(rows.length, ...names));
+  if (relink.length) counts.push(`${plural(relink.length, "link")} between recipes and your diary or plans`);
+  if (!counts.length) return say("You already have everything in that backup");
+  say("");
+  const names = add.recipes.map(r => r.title), more = names.length - 5;
+  const go = el("button", { type: "button", className: "primary big" }, "Restore");
+  const problem = el("p", { role: "alert" }); // inside the pop-up, as messages sit dimmed behind it
+  const d = modal(el("h2", {}, "Restore from this backup?"), el("p", {}, "This will add back:"),
+    el("ul", { className: "restorelist" }, ...counts.map(c => el("li", {}, c))),
+    ...(names.length ? [el("p", { className: "hint" }, names.slice(0, 5).join(", ") + (more > 0 ? ` and ${more} more` : ""))] : []),
+    el("p", { className: "hint" }, "Nothing you have now is deleted, and recipes you've changed since keep your changes."), problem, go);
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = "Restoring…"; problem.replaceChildren();
+    try {
+      await runRestore(work, percent => go.textContent = `Restoring… ${percent}%`);
+      await load(); d.close(); settings();
+      say(add.recipes.length ? `Restored ${plural(add.recipes.length, "recipe")}` : "Restored");
+    } catch (e) {
+      console.error(e); go.disabled = false; go.textContent = "Try again";
+      say(""); problem.replaceChildren(el("strong", {}, "It stopped part way."), " What's been added is safe. Check your internet, then try again to carry on.");
+    }
+  };
+}
+
 const version = () => /[?&]v=(\d+)/.exec(document.querySelector("script[src*='app.js']")?.src || "")?.[1];
 function settings() {
   const who = listRow("Signed in as", { value: "…" });
@@ -1631,7 +1747,8 @@ function settings() {
       listRow("Categories", { value: categories.length, onclick: categoriesPage }),
       listRow("Recipes saved", { value: recipes.length })),
     listGroup("Look", listRow("App icon", { value: iconName(appIcon), onclick: iconPage })),
-    listGroup("Your data", listRow("Download a backup", { sub: "Recipes, diary and plans", onclick: backup })),
+    listGroup("Your data", listRow("Download a backup", { sub: "Recipes, diary and plans", onclick: backup }),
+      listRow("Restore from a backup", { sub: "Adds back anything that's missing", onclick: restore })),
     listGroup("Account", who,
       listRow("Sign out", { cls: "danger", arrow: false, onclick: async () => { await db.auth.signOut(); recipes = []; categories = []; log = []; plan = []; login(); } })),
     version() && el("p", { className: "version" }, `My Recipes · version ${version()}`));
