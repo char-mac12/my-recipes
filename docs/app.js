@@ -18,6 +18,9 @@ function say(text, ms = 5000) {
   m.textContent = text || ""; m.hidden = !text;
   if (text) msgTimer = setTimeout(() => m.hidden = true, ms);
 }
+// iPhone keyboards slide over the page, so lift messages clear of them
+const liftMessages = () => document.documentElement.style.setProperty("--keyboard", `${Math.max(0, innerHeight - visualViewport.height - visualViewport.offsetTop)}px`);
+for (const type of ["resize", "scroll"]) window.visualViewport?.addEventListener(type, liftMessages);
 let listScreen = null, back = null; // the list you're on, and where "Back" should return to
 function goBack() {
   const to = back || { render: home, y: 0 };
