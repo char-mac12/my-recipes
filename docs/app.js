@@ -648,24 +648,54 @@ async function sharedView(id) {
 function wrapped(year) {
   const years = [...new Set(log.map(x => x.cooked_on.slice(0, 4)))].sort().reverse();
   year ||= years[0];
-  const entries = log.filter(x => x.cooked_on.startsWith(year));
-  const top = keys => Object.entries(keys.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {})).sort((a, b) => b[1] - a[1])[0];
-  const [dish, times] = top(entries.map(x => x.title));
-  const month = top(entries.map(x => x.cooked_on.slice(5, 7)))[0];
-  const best = entries.filter(x => x.rating).sort((a, b) => b.rating - a.rating)[0];
+  const entries = log.filter(x => x.cooked_on.startsWith(year)); // newest first
+  // one item per dish: how often you made it, your best rating and the latest picture
+  const dishes = new Map();
+  for (const x of entries) {
+    const recipe = recipes.find(r => r.id === x.recipe_id);
+    const d = dishes.get(x.title) || { title: x.title, times: 0, rating: 0 };
+    d.times++; d.rating = Math.max(d.rating, x.rating || 0);
+    d.recipe ||= recipe; d.image ||= x.photo || recipe?.image;
+    dishes.set(x.title, d);
+  }
+  const all = [...dishes.values()], most = [...all].sort((a, b) => b.times - a.times);
+  const top = most[0].times > 1 ? most[0] : null; // no go-to until something's been made twice
+  const runnersUp = most.slice(1, 4).filter(d => d.times > 1);
+  const rated = all.filter(d => d.rating).sort((a, b) => b.rating - a.rating).slice(0, 3);
+  const pictured = all.filter(d => d.image);
   const saved = recipes.filter(r => new Date(r.created_at).getFullYear() === +year).length;
-  const photos = entries.map(x => x.photo || recipes.find(r => r.id === x.recipe_id)?.image).filter(Boolean);
-  const stat = (label, value) => el("div", { className: "stat" }, el("small", {}, label), el("strong", {}, value));
-  page("diary", btn("‹ Diary", diary), el("h1", {}, `Your ${year} in food ✨`),
+  const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  // opens the recipe when there still is one
+  const open = (d, cls, ...kids) => d.recipe ? el("button", { type: "button", className: cls, onclick: () => view(d.recipe) }, ...kids) : el("div", { className: cls }, ...kids);
+  const row = (d, detail) => open(d, "listrow dishrow", thumb(d.image), el("span", { className: "rowtext" }, el("span", {}, d.title), detail), d.recipe && ic("right"));
+
+  const counts = Array.from({ length: 12 }, (_, m) => entries.filter(x => +x.cooked_on.slice(5, 7) === m + 1).length);
+  const max = Math.max(...counts), busiest = counts.filter(n => n === max).length === 1 ? counts.indexOf(max) : -1; // -1 when months tie
+  const monthName = (m, month = "long") => new Date(2000, m, 1).toLocaleDateString("en-GB", { month });
+  const bars = counts.map((n, m) => {
+    const label = `${monthName(m)}: ${plural(n, "meal")}`;
+    const b = el("button", { type: "button", className: "month" + (m === busiest ? " top" : ""), ariaLabel: label, title: label, disabled: !n,
+      onclick: () => { const day = entries.find(x => +x.cooked_on.slice(5, 7) === m + 1).cooked_on; diaryState.mode = "calendar"; diaryState.day = day; diaryState.month = day.slice(0, 7); diary(); } },
+      el("span", { className: "bar" }, m === busiest && el("b", {}, n), el("i", { style: `height:${n / max * 100}%` })), el("small", {}, monthName(m, "narrow")));
+    return b;
+  });
+
+  page("diary", el("button", { type: "button", className: "backlink", onclick: diary }, ic("back"), "Diary"),
+    el("h1", {}, "Your year in food"),
     years.length > 1 && el("div", { className: "chips" }, ...years.map(y => btn(y, () => wrapped(y), "chip" + (y === year ? " on" : "")))),
-    el("div", { className: "stats" },
-      stat("Times you cooked", entries.length),
-      stat("Different dishes", new Set(entries.map(x => x.title)).size),
-      stat("Your go-to", times > 1 ? `${dish} (${times}×)` : "No repeats yet"),
-      best && stat("Top rated", `${best.title} ${stars(best.rating)}`),
-      stat("Busiest month", new Date(2000, month - 1, 1).toLocaleDateString("en-GB", { month: "long" })),
-      stat("Recipes saved", saved)),
-    el("div", { className: "collage" }, ...[...new Set(photos)].map(src => el("img", { src, alt: "", loading: "lazy", referrerPolicy: "no-referrer" }))));
+    el("div", { className: "year" },
+      el("section", { className: "yearhero" }, el("span", { className: "yearpill" }, `✨ ${year}`),
+        el("strong", {}, entries.length), el("p", {}, entries.length === 1 ? "meal cooked" : "meals cooked"),
+        el("div", {}, el("span", {}, el("b", {}, all.length), all.length === 1 ? " dish" : " different dishes"), el("span", {}, el("b", {}, saved), saved === 1 ? " recipe saved" : " recipes saved"))),
+      top && el("section", { className: "yearcard" },
+        open(top, "goto", el("span", { className: "winpic" }, top.image ? picture(top, "hero") : el("span", { className: "hero blank" }, "🍽"), el("span", { className: "badge" }, "🏆 Your go-to")),
+          el("span", { className: "gototext" }, el("strong", {}, top.title), el("small", {}, `Made ${top.times} times`))),
+        ...runnersUp.map(d => row(d, el("small", {}, `Made ${d.times} times`)))),
+      el("div", { className: "yearcol" }, el("section", { className: "yearcard pad" }, el("h3", {}, busiest < 0 ? "Your cooking by month" : `${monthName(busiest)} was your busiest month`), el("div", { className: "months" }, ...bars)),
+      rated.length > 0 && listGroup("Top rated", ...rated.map(d => row(d, el("small", { className: "stars", ariaLabel: `${d.rating} out of 5` }, stars(d.rating)))))),
+      pictured.length > 0 && el("section", { className: "listgroup yearpics" }, el("h3", {}, "Everything you made"),
+        el("div", {}, ...pictured.map(d => Object.assign(open(d, "", el("img", { src: d.image, alt: "", loading: "lazy", referrerPolicy: "no-referrer" })), { title: d.title, ariaLabel: d.title }))))));
+  listScreen = () => wrapped(year); // so Back on a recipe returns here
 }
 
 const lines = t => (t || "").split("\n").map(x => x.trim()).filter(Boolean);
