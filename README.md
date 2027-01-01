@@ -41,7 +41,7 @@ It runs on the free tiers of GitHub Pages and Supabase. It works on a laptop, bu
 
 ## How it's built
 
-Plain HTML, CSS and JavaScript with no build step, and Supabase for sign-in, data and photos.
+Plain HTML, CSS and JavaScript with no build step, and Supabase for sign-in, data and photos. The Supabase library is kept in `docs/lib/`, so no code loads from anywhere else.
 
 | Folder | What's in it |
 |---|---|
@@ -55,14 +55,14 @@ Each account can only see its own recipes, enforced by row level security in the
 
 ### 1. Supabase
 1. Create a project.
-2. In the SQL Editor, run these files from `supabase/` in order: `schema.sql`, `diary.sql`, `update2.sql`, `update3.sql`, `update4.sql`, `update5.sql`.
+2. In the SQL Editor, run these files from `supabase/` in order: `schema.sql`, `diary.sql`, `update2.sql`, `update3.sql`, `update4.sql`, `update5.sql`, `update6.sql`.
 3. In the Authentication sign-in settings, turn off "Allow new users to sign up" and leave anonymous sign-ins off. **Do this before you publish**, as it's what actually stops strangers making accounts.
 4. In Authentication > Users, choose Add user and tick auto-confirm. This is the only way to make an account.
 5. In Edge Functions, create a function called `import-recipe`, paste in `supabase/import-recipe.ts` and deploy it. Then turn off JWT verification in its settings (the code checks you're signed in itself).
 
 ### 2. GitHub Pages
 1. Fork or copy this repo.
-2. Put your own project URL and publishable key in `docs/config.js`. **Never put the secret or `service_role` key there.**
+2. Put your own project URL and publishable key in `docs/config.js`. **Never put the secret or `service_role` key there.** Put the same project URL in the `Content-Security-Policy` line of `docs/index.html`, or the app won't be able to connect.
 3. In the repo's Settings > Pages, deploy from the `main` branch and the `/docs` folder.
 
 ### 3. iPhone
@@ -77,4 +77,4 @@ In the Shortcuts app, make a new shortcut and turn on "Show in Share Sheet" in i
 3. **Text**: `https://char-mac12.github.io/my-recipes/#add=` followed by the encoded text, with no space (use your own address if you've made a copy)
 4. **Open URLs**, using that text
 
-It opens in Safari rather than the home screen app, so sign in there the first time.
+Tap Import when it opens. It opens in Safari rather than the home screen app, so sign in there the first time.

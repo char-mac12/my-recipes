@@ -369,6 +369,7 @@ function logForm(entry, done) {
         if (recipe && tweaks.value.trim() !== (recipe.tweaks || "")) await saveTweaks(recipe, tweaks.value);
         if (entry.planId) ok(await db.from("meal_plan").delete().eq("id", entry.planId));
         await load(); d.close(); say("Saved to your diary"); done();
+        if (row.photo) dropPhoto(entry.photo);
       } catch (err) { problem.textContent = friendly(err); save.disabled = false; }
     } }, el("label", {}, "Date", date), el("p", {}, "Rating (optional)"), picker, el("label", {}, "About this time (optional)", note),
       recipe && el("label", {}, "My tweaks for next time (saved on the recipe)", tweaks),
@@ -441,7 +442,7 @@ function entryRow(x, showDate = true) {
   const remove = async () => {
     if (!confirm("Delete this diary entry?")) return;
     ok(await db.from("cook_log").delete().eq("id", x.id));
-    await load(); redrawDiary();
+    await load(); redrawDiary(); dropPhoto(x.photo);
   };
   const more = iconBtn("more", `More for ${x.title}`, () => menu(more, x.title, [
     r && ["Open recipe", () => view(r)], ["Edit", () => logForm(x, redrawDiary)], ["Delete", remove, "danger"]].filter(Boolean)), "plain");
@@ -1142,7 +1143,7 @@ function view(r) {
     ["Delete recipe", async () => {
       if (!confirm("Delete this recipe?")) return;
       ok(await db.from("recipes").delete().eq("id", r.id));
-      await load(); goBack();
+      await load(); goBack(); dropPhoto(r.image);
     }, "danger"]]), true);
   const bar = el("div", { className: "overbar" }, round("back", "Back", goBack),
     el("div", { className: "overgroup" }, heart, round("share", "Share", () => shareMenu(r)), more));
@@ -1204,6 +1205,15 @@ async function uploadPhoto(file) {
   const path = `${data.user.id}/${crypto.randomUUID()}.jpg`;
   ok(await db.storage.from("photos").upload(path, blob, { contentType: "image/jpeg" }));
   return db.storage.from("photos").getPublicUrl(path).data.publicUrl;
+}
+
+// Deletes a photo you uploaded once nothing uses it. Call it after saving and loading.
+// The database also refuses if it's still in use, e.g. by someone who saved a recipe you shared
+async function dropPhoto(address) {
+  const path = (address || "").split(`${SUPABASE_URL}/storage/v1/object/public/photos/`)[1];
+  if (!path || recipes.some(r => r.image === address) || log.some(x => x.photo === address)) return;
+  try { ok(await db.storage.from("photos").remove([decodeURIComponent(path)])); }
+  catch (e) { console.error(e); say("Saved, but the old photo couldn't be deleted"); }
 }
 
 // add a category, or edit one; resolves with the saved row, or null if cancelled
@@ -1378,6 +1388,7 @@ function edit(r) {
       row.image = file.files[0] ? await uploadPhoto(file.files[0]) : image;
       const saved = ok(await (r.id ? db.from("recipes").update(row).eq("id", r.id) : db.from("recipes").insert(row)).select().single());
       await load(); say("Saved"); view(saved);
+      if (r.id && r.image !== saved.image) dropPhoto(r.image);
     } catch (err) { say(friendly(err)); saves.forEach(b => b.disabled = false); }
   } },
     el("div", { className: "edittop" }, btn("Cancel", cancel, "link"), el("h2", {}, r.id ? "Edit recipe" : "New recipe"), saves[0]),
@@ -1519,11 +1530,11 @@ function add(prefill) {
   } }, go, url);
   page("add", el("h1", {}, "Add a recipe"),
     el("section", { className: "addhero" }, el("span", { className: "bigicon" }, ic("link")), el("h2", {}, "From a link"),
-      el("p", {}, "Copy the link from a recipe website, TikTok or Instagram, then tap below."), form),
+      el("p", {}, prefill ? `Get the recipe from ${new URL(prefill).host}?` : "Copy the link from a recipe website, TikTok or Instagram, then tap below."), form),
     listGroup("Other ways",
       listRow("Paste recipe text", { icon: "paste", sub: "From a message, notes or a site that won't import", onclick: textForm }),
       listRow("Type it in myself", { icon: "pencil", sub: "Fill in the boxes", onclick: () => edit({}) })));
-  if (prefill) { url.value = prefill; label(); form.requestSubmit(); }
+  if (prefill) { url.value = prefill; label(); } // waits for a tap, as anyone could send you a link that opens this
 }
 
 // the wheel's pick slides up from the bottom
@@ -1801,7 +1812,7 @@ function sharedLink() {
   if (!raw) return "";
   try {
     const link = /^https?:\/\//i.test(raw) ? raw : decodeURIComponent(raw);
-    return /^https?:\/\//i.test(link) ? link.trim() : "";
+    return /^https?:\/\//i.test(link) && new URL(link.trim()).host ? link.trim() : "";
   } catch { return ""; }
 }
 
